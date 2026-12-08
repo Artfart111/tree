@@ -349,7 +349,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.reload()
-        vm.refresh(12 * 3_600_000L)
+        vm.refresh(5 * 3_600_000L)
     }
 }
 
@@ -471,7 +471,7 @@ fun TopCard(vm: PTViewModel) {
                         color = if (up) Color(0xFF13795B) else Color(0xFFB42318), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
-                TextButton({ vm.refresh(2 * 3_600_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+                TextButton({ vm.refresh(1 * 3_600_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }
             }
             if (s.goal > 0) {
                 Spacer(Modifier.height(6.dp))

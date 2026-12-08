@@ -10,7 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-class ApiException(message: String) : Exception(message)
+open class ApiException(message: String) : Exception(message)
+class QuotaException(message: String) : ApiException(message)
 
 /**
  * Market data from Alpha Vantage (US stocks and ETFs).
@@ -19,8 +20,21 @@ class ApiException(message: String) : Exception(message)
  */
 object AlphaVantage {
     private const val BASE = "https://www.alphavantage.co/query"
+    const val QUOTA_MSG = "โควตาฟรีของวันนี้หมดแล้ว (รีเซ็ตประมาณ 07:00 น.) ข้อมูลเดิมยังใช้ได้"
+
+    /** After the daily quota error, skip Alpha Vantage calls until this time (epoch ms). */
+    @Volatile var blockedUntil = 0L
+
+    fun blocked(): Boolean = System.currentTimeMillis() < blockedUntil
+
+    private fun nextQuotaReset(): Long {
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        return (now / day + 1) * day
+    }
 
     private fun get(params: String, key: String): JSONObject {
+        if (blocked()) throw QuotaException(QUOTA_MSG)
         val url = URL("$BASE?$params&apikey=" + URLEncoder.encode(key, "UTF-8"))
         val c = url.openConnection() as HttpURLConnection
         c.connectTimeout = 15000
@@ -33,7 +47,9 @@ object AlphaVantage {
             val j = JSONObject(body)
             if (j.has("Note") || j.has("Information")) {
                 val m = j.optString("Information").ifEmpty { j.optString("Note") }
-                throw ApiException("ถึงโควตาของผู้ให้บริการแล้ว หรือคีย์ API ไม่ถูกต้อง: " + m.take(140))
+                if (m.contains("invalid", ignoreCase = true)) throw ApiException("คีย์ API ไม่ถูกต้อง: " + m.take(120))
+                blockedUntil = nextQuotaReset()
+                throw QuotaException(QUOTA_MSG)
             }
             if (j.has("Error Message")) throw ApiException("ไม่พบสินทรัพย์นี้")
             return j
@@ -89,8 +105,65 @@ object AlphaVantage {
     }
 }
 
+/** Free no-key sources tried first, so the small Alpha Vantage quota is kept for search and dividends. */
+object Market {
+    private fun httpGet(u: String): String {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 12000
+        c.readTimeout = 15000
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) PortfolioTree")
+        try {
+            if (c.responseCode !in 200..299) throw ApiException("HTTP " + c.responseCode)
+            return c.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun stooqQuote(symbol: String): Quote {
+        val s = symbol.lowercase().replace('.', '-') + ".us"
+        val body = httpGet("https://stooq.com/q/d/l/?s=$s&i=d")
+        val rows = body.trim().lines().filter { it.isNotBlank() }
+        if (rows.size < 3 || !rows[0].startsWith("Date")) throw ApiException("stooq: bad data")
+        val last = rows[rows.size - 1].split(",")
+        val prev = rows[rows.size - 2].split(",")
+        val price = last.getOrNull(4)?.toDoubleOrNull()
+        val pc = prev.getOrNull(4)?.toDoubleOrNull()
+        val day = last.getOrNull(0) ?: ""
+        if (price == null || pc == null || price <= 0.0 || day.length != 10) throw ApiException("stooq: bad row")
+        return Quote(price, pc, day, System.currentTimeMillis())
+    }
+
+    fun quote(symbol: String, key: String): Quote {
+        try {
+            return stooqQuote(symbol)
+        } catch (e: Exception) {
+            // fall back to Alpha Vantage
+        }
+        return AlphaVantage.quote(symbol, key)
+    }
+
+    fun fx(key: String): Double {
+        try {
+            val j = JSONObject(httpGet("https://open.er-api.com/v6/latest/USD"))
+            val r = j.optJSONObject("rates")?.optDouble("THB", 0.0) ?: 0.0
+            if (r > 0.0) return r
+        } catch (e: Exception) {
+            // fall back to Alpha Vantage
+        }
+        return AlphaVantage.fxRate(key)
+    }
+}
+
 object Sync {
     private const val DAY = 86_400_000L
+
+    /** The most recent US trading day whose close (16:00 New York, plus a margin) has already passed. */
+    private fun expectedTradingDay(): String {
+        var t = java.time.ZonedDateTime.now(java.time.ZoneId.of("America/New_York")).minusHours(16).minusMinutes(45)
+        while (t.dayOfWeek == java.time.DayOfWeek.SATURDAY || t.dayOfWeek == java.time.DayOfWeek.SUNDAY) t = t.minusDays(1)
+        return t.toLocalDate().toString()
+    }
 
     /** Refreshes stale quotes and dividend calendars. Returns an error message, or null when everything succeeded. */
     suspend fun refresh(c: Context, quoteMaxAgeMs: Long): String? = withContext(Dispatchers.IO) {
@@ -101,15 +174,15 @@ object Sync {
         try {
             for (h in s0.holdings) {
                 val q = s0.quotes[h.symbol]
-                if (q == null || now - q.fetchedAt > quoteMaxAgeMs) {
-                    val nq = AlphaVantage.quote(h.symbol, s0.apiKey)
+                if (q == null || (q.tradingDay < expectedTradingDay() && now - q.fetchedAt > quoteMaxAgeMs)) {
+                    val nq = Market.quote(h.symbol, s0.apiKey)
                     Store.update(c) { it.copy(quotes = it.quotes + (h.symbol to nq)) }
                     delay(1200)
                 }
             }
             if ((s0.fx <= 0.0 || now - s0.fxFetchedAt > DAY)) {
                 try {
-                    val r = AlphaVantage.fxRate(s0.apiKey)
+                    val r = Market.fx(s0.apiKey)
                     Store.update(c) { it.copy(fx = r, fxFetchedAt = now) }
                 } catch (e: CancellationException) {
                     throw e
@@ -128,6 +201,8 @@ object Sync {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: QuotaException) {
+            err = e.message
         } catch (e: ApiException) {
             err = e.message
         } catch (e: Exception) {
@@ -140,13 +215,15 @@ object Sync {
     suspend fun fetchSymbol(c: Context, symbol: String, key: String): String? = withContext(Dispatchers.IO) {
         var err: String? = null
         try {
-            val q = AlphaVantage.quote(symbol, key)
+            val q = Market.quote(symbol, key)
             Store.update(c) { it.copy(quotes = it.quotes + (symbol to q)) }
             delay(1200)
             val ev = AlphaVantage.dividends(symbol, key)
             Store.update(c) { it.copy(divs = it.divs + (symbol to DivCache(ev, System.currentTimeMillis()))) }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: QuotaException) {
+            err = e.message
         } catch (e: ApiException) {
             err = e.message
         } catch (e: Exception) {
@@ -160,10 +237,12 @@ object Sync {
         if (key.isBlank()) return@withContext "ยังไม่ได้ใส่คีย์ API ในหน้าตั้งค่า"
         var err: String? = null
         try {
-            val r = AlphaVantage.fxRate(key)
+            val r = Market.fx(key)
             Store.update(c) { it.copy(fx = r, fxFetchedAt = System.currentTimeMillis(), fxManual = false) }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: QuotaException) {
+            err = e.message
         } catch (e: ApiException) {
             err = e.message
         } catch (e: Exception) {
