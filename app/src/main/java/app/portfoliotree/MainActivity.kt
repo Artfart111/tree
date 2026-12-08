@@ -2,6 +2,8 @@ package app.portfoliotree
 
 import android.Manifest
 import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -807,6 +809,17 @@ fun SettingsSheet(vm: PTViewModel) {
     } else "ยังไม่มีอัตราแลกเปลี่ยน"
     Text(rateInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(10.dp))
+    val wctx = LocalContext.current
+    OutlinedButton({
+        try {
+            wctx.startActivity(
+                Intent(android.app.WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+                    .putExtra(android.app.WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(wctx, TreeWallpaperService::class.java))
+            )
+        } catch (e: Exception) {
+            vm.msg = "เครื่องนี้ไม่รองรับการตั้งวอลเปเปอร์สดจากแอป"
+        }
+    }, Modifier.fillMaxWidth()) { Text("🖼 ตั้งเป็นวอลเปเปอร์สด (ต้นไม้ขยับจริง)") }
     OutlinedButton({ vm.sheet = Sheet.Sell(null) }, Modifier.fillMaxWidth()) { Text("📉 ลดจำนวนหุ้น (ขายบางส่วน)") }
     OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(Logic.goalUsd(s))})") }
     TextButton({ if (!confirm) confirm = true else vm.resetAll() }) {
