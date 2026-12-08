@@ -1,6 +1,7 @@
 package app.portfoliotree
 
 import android.content.Context
+import android.content.Intent
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
@@ -25,7 +26,7 @@ class TreeWidget : GlanceAppWidget() {
         val desc = "ต้นไม้พอร์ต มูลค่า " + String.format(Locale.US, "%.2f", Logic.total(s)) +
             " ดอลลาร์ เปลี่ยนแปลง " + String.format(Locale.US, "%.2f", pct) + " เปอร์เซ็นต์ ผลสุก " + Logic.ripeCount(s) + " ลูก"
         provideContent {
-            Box(modifier = GlanceModifier.fillMaxSize().clickable(actionStartActivity<MainActivity>())) {
+            Box(modifier = GlanceModifier.fillMaxSize().clickable(actionStartActivity(Intent(context, MainActivity::class.java)))) {
                 Image(
                     provider = ImageProvider(bmp),
                     contentDescription = desc,
