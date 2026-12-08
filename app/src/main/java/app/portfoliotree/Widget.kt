@@ -1,43 +1,61 @@
 package app.portfoliotree
 
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
-import androidx.glance.Image
-import androidx.glance.ImageProvider
-import androidx.glance.action.clickable
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.appwidget.provideContent
-import androidx.glance.layout.Box
-import androidx.glance.layout.ContentScale
-import androidx.glance.layout.fillMaxSize
+import android.widget.RemoteViews
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-class TreeWidget : GlanceAppWidget() {
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val s = Store.update(context) { it }
-        val bmp = withContext(Dispatchers.Default) { renderWidgetBitmap(s, 600, 600) }
+/** Home-screen widget: a looping flip of pre-drawn frames (sway, drifting clouds, a passing bird). */
+object TreeWidget {
+    private const val FRAMES = 8
+    private val IDS = intArrayOf(R.id.f0, R.id.f1, R.id.f2, R.id.f3, R.id.f4, R.id.f5, R.id.f6, R.id.f7)
+
+    suspend fun update(ctx: Context) {
+        val mgr = AppWidgetManager.getInstance(ctx)
+        val ids = mgr.getAppWidgetIds(ComponentName(ctx, TreeWidgetReceiver::class.java))
+        if (ids.isEmpty()) return
+        val s = Store.update(ctx) { it }
+        val dm = ctx.resources.displayMetrics
+        val budget = dm.widthPixels.toDouble() * dm.heightPixels * 4.0 * 1.5 * 0.6
+        val size = Math.sqrt(budget / (4.0 * FRAMES)).toInt().coerceIn(320, 560)
+        val frames = withContext(Dispatchers.Default) { (0 until FRAMES).map { renderWidgetFrame(s, size, it, FRAMES) } }
         val pct = Logic.dayChange(s).second
-        val desc = "ต้นไม้พอร์ต มูลค่า " + String.format(Locale.US, "%.2f", Logic.total(s)) +
-            " ดอลลาร์ เปลี่ยนแปลง " + String.format(Locale.US, "%.2f", pct) + " เปอร์เซ็นต์ ผลสุก " + Logic.ripeCount(s) + " ลูก"
-        provideContent {
-            Box(modifier = GlanceModifier.fillMaxSize().clickable(actionStartActivity(Intent(context, MainActivity::class.java)))) {
-                Image(
-                    provider = ImageProvider(bmp),
-                    contentDescription = desc,
-                    modifier = GlanceModifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
-                )
-            }
-        }
+        val desc = "ต้นไม้พอร์ต มูลค่า " + usd0(Logic.total(s)) + " เปลี่ยนแปลง " +
+            String.format(Locale.US, "%.2f", pct) + " เปอร์เซ็นต์ ผลสุก " + Logic.ripeCount(s) + " ลูก"
+        val open = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val rv = RemoteViews(ctx.packageName, R.layout.widget_tree)
+        frames.forEachIndexed { i, bmp -> rv.setImageViewBitmap(IDS[i], bmp) }
+        rv.setContentDescription(R.id.root, desc)
+        rv.setOnClickPendingIntent(R.id.root, open)
+        rv.setOnClickPendingIntent(R.id.flipper, open)
+        for (id in ids) mgr.updateAppWidget(id, rv)
     }
 }
 
-class TreeWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = TreeWidget()
+class TreeWidgetReceiver : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        redraw(context)
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, mgr: AppWidgetManager, id: Int, newOptions: android.os.Bundle?) {
+        redraw(context)
+    }
+
+    private fun redraw(context: Context) {
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try { TreeWidget.update(context) } finally { pending.finish() }
+        }
+    }
 }

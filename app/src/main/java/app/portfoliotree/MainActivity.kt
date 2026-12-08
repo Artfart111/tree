@@ -79,7 +79,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -145,7 +144,7 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun change(f: (AppState) -> AppState) {
         state = Store.update(ctx, f)
-        viewModelScope.launch { TreeWidget().updateAll(ctx) }
+        viewModelScope.launch { TreeWidget.update(ctx) }
     }
 
     fun refresh(maxAgeMs: Long) {
@@ -156,7 +155,7 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
             state = Store.update(ctx) { it }
             if (e != null) msg = e
             busy = false
-            TreeWidget().updateAll(ctx)
+            TreeWidget.update(ctx)
         }
     }
 

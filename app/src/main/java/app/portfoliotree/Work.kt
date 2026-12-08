@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.glance.appwidget.updateAll
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -32,7 +31,7 @@ class SyncWorker(private val ctx: Context, params: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result {
         Sync.refresh(ctx, 12 * 3_600_000L)
         val s = Store.update(ctx) { it }
-        TreeWidget().updateAll(ctx)
+        TreeWidget.update(ctx)
         val ripe = Logic.ripeCount(s)
         if (ripe > s.ripeNotified) notifyRipe(ctx, ripe)
         if (ripe != s.ripeNotified) Store.update(ctx) { it.copy(ripeNotified = ripe) }

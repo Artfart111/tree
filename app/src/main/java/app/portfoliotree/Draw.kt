@@ -286,34 +286,43 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
     }
 }
 
-/** Renders the home-screen widget picture: sky, tree and a small text summary. */
-fun renderWidgetBitmap(s: AppState, w: Int, h: Int): Bitmap {
-    val img = ImageBitmap(w, h)
+/** One frame (k of n) of the looping home-screen widget animation: sky, tree, a passing bird and a slim value bar. */
+fun renderWidgetFrame(s: AppState, size: Int, k: Int, n: Int): Bitmap {
+    val img = ImageBitmap(size, size)
     val canvas = Canvas(img)
     val ds = CanvasDrawScope()
-    val (chg, pct) = Logic.dayChange(s)
+    val pct = Logic.dayChange(s).second
     val m = Logic.mood(pct)
-    ds.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w.toFloat(), h.toFloat())) {
-        val clip = Path().apply {
-            addRoundRect(RoundRect(0f, 0f, w.toFloat(), h.toFloat(), 56f, 56f))
-        }
+    val ph = 2f * Math.PI.toFloat() * k / n
+    val w = size.toFloat()
+    ds.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(w, w)) {
+        val clip = Path().apply { addRoundRect(RoundRect(0f, 0f, w, w, w * 0.09f, w * 0.09f)) }
         clipPath(clip) {
-            drawSky(m, 0.3f, 0.3f)
-            drawTree(s, 1f, 0f)
+            drawSky(m, 3f * k / n, 0.3f + 0.006f * kotlin.math.sin(ph))
+            val sway = MOODS[m].swayDeg * 1.6f * kotlin.math.sin(ph)
+            drawTree(s, 1.09f + 0.09f * kotlin.math.sin(2f * ph), sway)
+            val bx = w * (-0.1f + 1.2f * k / (n - 1f))
+            val by = w * 0.34f + kotlin.math.sin(k * 0.9f) * w * 0.02f
+            val ws = w * 0.035f
+            val flap = if (k % 2 == 0) -0.55f else 0.55f
+            val dark = Color(0xFF2B3440)
+            drawLine(dark, Offset(bx - ws, by - flap * ws), Offset(bx, by), w * 0.008f, StrokeCap.Round)
+            drawLine(dark, Offset(bx + ws, by - flap * ws), Offset(bx, by), w * 0.008f, StrokeCap.Round)
         }
     }
     val bmp = img.asAndroidBitmap()
     val nc = android.graphics.Canvas(bmp)
-    val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() }
-    nc.drawRoundRect(24f, 24f, w - 24f, 24f + h * 0.30f, 32f, 32f, bar)
-    val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); isFakeBoldText = true }
-    t.textSize = h * 0.095f
-    nc.drawText(usd(Logic.total(s)), 48f, 24f + h * 0.095f + 10f, t)
-    t.textSize = h * 0.058f
-    t.isFakeBoldText = false
-    val sign = if (pct >= 0) "▲ +" else "▼ −"
-    nc.drawText(MOODS[m].emoji + " " + sign + String.format(java.util.Locale.US, "%.2f%%", Math.abs(pct)), 48f, 24f + h * 0.17f + 10f, t)
+    val sign = if (pct >= 0) "▲+" else "▼−"
     val ripe = Logic.ripeCount(s)
-    nc.drawText(if (ripe > 0) "🍊 ผลสุกพร้อมเก็บ $ripe ลูก" else "ยังไม่มีผลสุก", 48f, 24f + h * 0.245f + 10f, t)
+    val text = usd0(Logic.total(s)) + "  " + sign + String.format(java.util.Locale.US, "%.2f%%", Math.abs(pct)) + " " + MOODS[m].emoji +
+        (if (ripe > 0) " 🍊$ripe" else "")
+    val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); isFakeBoldText = true; textSize = w * 0.05f }
+    val tw = t.measureText(text)
+    val pad = w * 0.025f
+    val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88000000.toInt() }
+    val top = w * 0.04f
+    val hgt = t.textSize * 1.55f
+    nc.drawRoundRect(w * 0.04f, top, w * 0.04f + tw + pad * 2f, top + hgt, hgt / 2f, hgt / 2f, bar)
+    nc.drawText(text, w * 0.04f + pad, top + hgt * 0.5f + t.textSize * 0.35f, t)
     return bmp
 }
