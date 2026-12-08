@@ -123,6 +123,7 @@ sealed interface Sheet {
     data class Branch(val sym: String) : Sheet
     data class FruitSheet(val id: String) : Sheet
     data class Buy(val sym: String?) : Sheet
+    data class Sell(val sym: String?) : Sheet
     data object History : Sheet
     data object Settings : Sheet
 }
@@ -254,6 +255,30 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
         waterKey += 1
         sheet = null
         msg = "รดน้ำ $sym ${usd(dollars)} ต้นไม้โตขึ้นแล้ว"
+    }
+
+    /** Records a (partial) sale in the app only; no order is sent to any broker. */
+    fun sell(sym: String, units: Double) {
+        val h = state.holdings.find { it.symbol == sym } ?: return
+        if (units <= 0.0) return
+        val p = Logic.price(state, h)
+        if (units >= h.units * 0.9999) {
+            change { st -> st.copy(holdings = st.holdings.filter { it.symbol != sym }, peak = 0.0) }
+            sheet = null
+            msg = "ขาย $sym ทั้งหมดแล้ว กิ่งนี้ถูกตัดออก"
+            return
+        }
+        val left = h.units - units
+        change { st ->
+            st.copy(
+                holdings = st.holdings.map {
+                    if (it.symbol == sym) it.copy(units = left, unitsBase = if (it.unitsBase > 0.0) minOf(it.unitsBase, left) else it.unitsBase) else it
+                },
+                peak = 0.0
+            )
+        }
+        sheet = null
+        msg = "ลด $sym ลง " + String.format(Locale.US, "%.4f", units) + " หน่วย" + (if (p > 0) " (" + usd(units * p) + ")" else "")
     }
 
     fun setUnits(sym: String, units: Double) {
@@ -486,6 +511,7 @@ fun SheetHost(vm: PTViewModel) {
                     is Sheet.Branch -> BranchSheet(vm, sh.sym)
                     is Sheet.FruitSheet -> FruitSheetView(vm, sh.id)
                     is Sheet.Buy -> BuySheet(vm, sh.sym)
+                    is Sheet.Sell -> SellSheet(vm, sh.sym)
                     is Sheet.History -> HistorySheet(vm)
                     is Sheet.Settings -> SettingsSheet(vm)
                 }
@@ -782,6 +808,7 @@ fun SettingsSheet(vm: PTViewModel) {
     } else "ยังไม่มีอัตราแลกเปลี่ยน"
     Text(rateInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(10.dp))
+    OutlinedButton({ vm.sheet = Sheet.Sell(null) }, Modifier.fillMaxWidth()) { Text("📉 ลดจำนวนหุ้น (ขายบางส่วน)") }
     OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(Logic.goalUsd(s))})") }
     TextButton({ if (!confirm) confirm = true else vm.resetAll() }) {
         Text(if (confirm) "แตะอีกครั้งเพื่อล้างข้อมูลทั้งหมด" else "ล้างข้อมูลและเริ่มใหม่", color = MaterialTheme.colorScheme.error)
@@ -793,4 +820,55 @@ fun SettingsSheet(vm: PTViewModel) {
             "แอปนี้ไม่ใช่คำแนะนำการลงทุน และไม่ได้เชื่อมบัญชีโบรกเกอร์หรือส่งคำสั่งซื้อขาย ตลาดสหรัฐฯ เท่านั้น",
         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
     )
+}
+
+@Composable
+fun SellSheet(vm: PTViewModel, start: String?) {
+    val s = vm.state
+    Title("📉 ลดจำนวนหุ้น")
+    if (s.holdings.isEmpty()) { Sub("ยังไม่มีสินทรัพย์ในต้นไม้"); return }
+    Sub("บันทึกการขายในแอปที่ราคาล่าสุด ไม่ได้ส่งคำสั่งขายจริง")
+    var sym by remember { mutableStateOf(start ?: s.holdings.first().symbol) }
+    var kind by remember { mutableStateOf(if (Fmt.cur == "THB" && Fmt.fx > 0) AmtKind.THB else AmtKind.USD) }
+    var v by remember { mutableStateOf("") }
+    val h = s.holdings.find { it.symbol == sym } ?: s.holdings.first()
+    val price = Logic.price(s, h)
+    Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        s.holdings.forEach { x -> FilterChip(selected = x.symbol == sym, onClick = { sym = x.symbol; v = "" }, label = { Text(x.symbol) }) }
+    }
+    Line("ถืออยู่", String.format(Locale.US, "%.4f", h.units) + " หน่วย · " + usd(Logic.value(s, h)))
+    Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(AmtKind.USD to "เงิน USD", AmtKind.THB to "เงิน THB", AmtKind.UNITS to "จำนวนหน่วย").forEach { (k, label) ->
+            FilterChip(selected = kind == k, onClick = { kind = k; v = "" }, label = { Text(label, maxLines = 1) })
+        }
+    }
+    NumField(v, { v = it }, when (kind) {
+        AmtKind.UNITS -> "จำนวนหน่วยที่ขาย"
+        AmtKind.USD -> "มูลค่าที่ขาย (USD)"
+        AmtKind.THB -> "มูลค่าที่ขาย (THB)"
+    })
+    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(25, 50, 75, 100).forEach { pct ->
+            FilterChip(selected = false, onClick = {
+                val u = h.units * pct / 100.0
+                v = when (kind) {
+                    AmtKind.UNITS -> String.format(Locale.US, "%.4f", u)
+                    AmtKind.USD -> String.format(Locale.US, "%.2f", u * price)
+                    AmtKind.THB -> String.format(Locale.US, "%.2f", u * price * Fmt.fx)
+                }
+            }, label = { Text("$pct%", maxLines = 1) })
+        }
+    }
+    Button({
+        val x = num(v)
+        if (x == null || x <= 0) { vm.msg = "กรอกจำนวนมากกว่า 0"; return@Button }
+        val units = when (kind) {
+            AmtKind.UNITS -> x
+            AmtKind.USD -> if (price > 0) x / price else 0.0
+            AmtKind.THB -> if (price > 0 && vm.state.fx > 0) x / vm.state.fx / price else 0.0
+        }
+        if (units <= 0.0) vm.msg = "ยังไม่มีราคาหรืออัตราแลกเปลี่ยน ลองรีเฟรชก่อน"
+        else if (units > h.units * 1.0001) vm.msg = "มากกว่าที่ถืออยู่"
+        else vm.sell(sym, units)
+    }, Modifier.fillMaxWidth()) { Text("ยืนยันการลด") }
 }
