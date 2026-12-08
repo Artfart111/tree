@@ -12,7 +12,8 @@ data class Holding(
     val addedDate: String,
     val existing: Boolean,
     val unitsBase: Double,
-    val baseDate: String
+    val baseDate: String,
+    val tree: Int = 0
 )
 
 data class Quote(val price: Double, val prevClose: Double, val tradingDay: String, val fetchedAt: Long)
@@ -70,6 +71,7 @@ fun AppState.toJson(): JSONObject {
         j.put("existing", h.existing)
         j.put("unitsBase", h.unitsBase)
         j.put("baseDate", h.baseDate)
+        j.put("tree", h.tree)
         hs.put(j)
     }
     o.put("holdings", hs)
@@ -134,7 +136,8 @@ fun appStateFromJson(o: JSONObject): AppState {
                     addedDate = j.optString("addedDate", ""),
                     existing = j.optBoolean("existing", true),
                     unitsBase = j.optDouble("unitsBase", 0.0),
-                    baseDate = j.optString("baseDate", "")
+                    baseDate = j.optString("baseDate", ""),
+                    tree = j.optInt("tree", 0)
                 )
             )
         }

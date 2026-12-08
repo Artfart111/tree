@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -137,6 +138,7 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
     var msg by mutableStateOf<String?>(null)
     var sheet by mutableStateOf<Sheet?>(null)
     var waterKey by mutableIntStateOf(0)
+    var focusTree by mutableIntStateOf(-1)
 
     init {
         if (state.goal <= 0) sheet = Sheet.Goal(true)
@@ -223,6 +225,10 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val today = Logic.today()
+            val counts = state.holdings.groupingBy { it.tree }.eachCount()
+            var tr = 0
+            while ((counts[tr] ?: 0) >= 8) tr++
+            val had = state.holdings.any { it.symbol == hit.symbol }
             change { s ->
                 if (s.holdings.any { it.symbol == hit.symbol }) {
                     s.copy(
@@ -231,14 +237,15 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 } else {
                     s.copy(
-                        holdings = s.holdings + Holding(hit.symbol, hit.name, units, 0, today, existing, 0.0, today),
+                        holdings = s.holdings + Holding(hit.symbol, hit.name, units, 0, today, existing, 0.0, today, tr),
                         peak = s.peak + units * pUsd
                     )
                 }
             }
             sheet = null
+            if (!had) focusTree = tr
             val u = String.format(Locale.US, "%.4f", units)
-            msg = if (err != null) "เพิ่มแล้ว ($u หน่วย) แต่ดึงปันผลไม่สำเร็จ: $err" else "${hit.symbol} งอกเป็นกิ่งใหม่แล้ว ($u หน่วย)"
+            msg = if (err != null) "เพิ่มแล้ว ($u หน่วย) แต่ดึงปันผลไม่สำเร็จ: $err" else "${hit.symbol} งอกเป็นกิ่งใหม่แล้ว ($u หน่วย)" + (if (tr > 0 && !had) " · ต้นที่ ${tr + 1}" else "")
             busy = false
         }
     }
@@ -356,12 +363,21 @@ class MainActivity : ComponentActivity() {
 
 // ---------------------------------------------------------------- screen
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun Root(vm: PTViewModel) {
     val s = vm.state
     val ctx = LocalContext.current
     val water = remember { Animatable(0f) }
     var showUi by remember { mutableStateOf(true) }
+    val pages = Logic.treeCount(s)
+    val pager = rememberPagerState { pages }
+    LaunchedEffect(vm.focusTree) {
+        if (vm.focusTree >= 0) {
+            pager.animateScrollToPage(vm.focusTree.coerceAtMost(pages - 1))
+            vm.focusTree = -1
+        }
+    }
     val lift by animateFloatAsState(if (showUi) 0.17f else 0.04f, tween(350), label = "lift")
 
     LaunchedEffect(vm.waterKey) {
@@ -384,7 +400,7 @@ fun Root(vm: PTViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        TreeView(vm, water.value, lift)
+        TreeView(vm, water.value, lift, pager)
 
         if (showUi) Column(Modifier.align(Alignment.TopCenter).systemBarsPadding().padding(10.dp)) { TopCard(vm) }
 
@@ -405,7 +421,15 @@ fun Root(vm: PTViewModel) {
                     Text(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.inverseOnSurface, fontSize = 14.sp)
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                if (pages > 1) {
+                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)) {
+                        Text(
+                            "🌳 " + (1..pages).joinToString(" ") { if (it - 1 == pager.currentPage) "●" else "○" } + "  ปัดซ้าย-ขวา",
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 13.sp
+                        )
+                    }
+                } else Spacer(Modifier.height(1.dp))
                 FilledTonalButton({ showUi = !showUi }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) {
                     Text(if (showUi) "🙈 ซ่อน" else "👁 แสดงเมนู", maxLines = 1, fontSize = 13.sp)
                 }
@@ -421,8 +445,9 @@ fun Root(vm: PTViewModel) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TreeView(vm: PTViewModel, water: Float, lift: Float) {
+fun TreeView(vm: PTViewModel, water: Float, lift: Float, pager: androidx.compose.foundation.pager.PagerState) {
     val s = vm.state
     val pct = Logic.dayChange(s).second
     val m = Logic.mood(pct)
@@ -435,20 +460,24 @@ fun TreeView(vm: PTViewModel, water: Float, lift: Float) {
     val cur = rememberUpdatedState(s)
     val curLift = rememberUpdatedState(lift)
 
-    Canvas(
-        Modifier.fillMaxSize().pointerInput(Unit) {
-            detectTapGestures { pos ->
-                val hit = hitTest(cur.value, pos.x, pos.y, size.width.toFloat(), size.height.toFloat(), curLift.value)
-                when (hit) {
-                    is Hit.FruitHit -> vm.sheet = Sheet.FruitSheet(hit.id)
-                    is Hit.BranchHit -> vm.sheet = Sheet.Branch(hit.symbol)
-                    null -> {}
+    Box(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) { drawSky(m, fast, slow, lift) }
+        androidx.compose.foundation.pager.HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+            Canvas(
+                Modifier.fillMaxSize().pointerInput(page) {
+                    detectTapGestures { pos ->
+                        val hit = hitTest(cur.value, pos.x, pos.y, size.width.toFloat(), size.height.toFloat(), curLift.value, page)
+                        when (hit) {
+                            is Hit.FruitHit -> vm.sheet = Sheet.FruitSheet(hit.id)
+                            is Hit.BranchHit -> vm.sheet = Sheet.Branch(hit.symbol)
+                            null -> {}
+                        }
+                    }
                 }
+            ) {
+                drawTree(s, pulse, sway * mood.swayDeg, water, lift, slow, page)
             }
         }
-    ) {
-        drawSky(m, fast, slow, lift)
-        drawTree(s, pulse, sway * mood.swayDeg, water, lift, slow)
     }
 }
 
@@ -657,7 +686,6 @@ fun AddSheet(vm: PTViewModel, hit: SearchHit) {
     Button({
         val x = num(v)
         if (x == null || x <= 0) vm.msg = "กรอกจำนวนมากกว่า 0"
-        else if (owned == null && vm.state.holdings.size >= 8) vm.msg = "ต้นไม้มีได้สูงสุด 8 กิ่ง"
         else vm.addHolding(hit, x, kind, existing)
     }, Modifier.fillMaxWidth().padding(top = 10.dp), enabled = !vm.busy) { Text(if (vm.busy) "กำลังเพิ่ม…" else "🌱 เพิ่มลงต้นไม้") }
     TextButton({ vm.sheet = Sheet.Search }) { Text("กลับไปค้นหา") }

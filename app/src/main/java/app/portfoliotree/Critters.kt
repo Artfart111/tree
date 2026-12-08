@@ -17,8 +17,7 @@ private val BIRD_COLORS = listOf(Color(0xFF3B82C4), Color(0xFFD64545), Color(0xF
 private fun ease(u: Float): Float { val v = 1f - u.coerceIn(0f, 1f); return 1f - v * v * v }
 
 /** Birds land on branches and a squirrel climbs around. Drawn in tree space. tSec loops every 60 s. */
-fun DrawScope.drawCritters(s: AppState, tSec: Float) {
-    val n = s.holdings.size
+fun DrawScope.drawCritters(n: Int, tSec: Float) {
     if (n == 0 || tSec < 0f) return
     bird(n, tSec, 20f, 0f, 3)
     bird(n, tSec, 30f, 12f, 11)

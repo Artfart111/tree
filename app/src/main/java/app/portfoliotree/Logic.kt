@@ -36,6 +36,9 @@ data class Fruit(
 object Logic {
     fun today(): String = LocalDate.now().toString()
 
+    fun treeHoldings(s: AppState, idx: Int): List<Holding> = s.holdings.filter { it.tree == idx }
+    fun treeCount(s: AppState): Int = (s.holdings.maxOfOrNull { it.tree } ?: 0) + 1
+
     fun isThai(sym: String): Boolean = sym.endsWith(".BK", ignoreCase = true)
 
     /** Converts a price/amount quoted in the asset's own currency (THB for SET stocks, USD otherwise) to USD. */
@@ -49,7 +52,9 @@ object Logic {
     /** Rolls the "start of day" unit counts forward and keeps the all-time peak. */
     fun normalize(s: AppState): AppState {
         val t = today()
-        val hs = s.holdings.map { if (it.baseDate != t) it.copy(unitsBase = it.units, baseDate = t) else it }
+        var hs = s.holdings.map { if (it.baseDate != t) it.copy(unitsBase = it.units, baseDate = t) else it }
+        val ids = hs.map { it.tree }.distinct().sorted()
+        if (ids != (0 until ids.size).toList()) hs = hs.map { it.copy(tree = ids.indexOf(it.tree)) }
         val n = s.copy(holdings = hs)
         return n.copy(peak = maxOf(n.peak, total(n)))
     }

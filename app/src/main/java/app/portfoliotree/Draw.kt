@@ -56,7 +56,7 @@ sealed interface Hit {
     data class BranchHit(val symbol: String) : Hit
 }
 
-fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0f): Hit? {
+fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0f, treeIdx: Int = 0): Hit? {
     val sc = minOf(w / TREE_VIEW_W, h * (1f - lift) / 520f)
     val ox = (w - 400f * sc) / 2f
     val oy = h * (1f - lift) - 520f * sc
@@ -69,7 +69,7 @@ fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0
 
     var bestFruit: String? = null
     var bestD = Float.MAX_VALUE
-    s.holdings.forEachIndexed { i, hd ->
+    Logic.treeHoldings(s, treeIdx).forEachIndexed { i, hd ->
         val b = Geo.branch(i)
         Logic.fruits(s, hd).forEachIndexed { k, f ->
             val p = Geo.fruitPos(b, k)
@@ -84,7 +84,7 @@ fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0
 
     var bestBranch: String? = null
     var bd = Float.MAX_VALUE
-    s.holdings.forEachIndexed { i, hd ->
+    Logic.treeHoldings(s, treeIdx).forEachIndexed { i, hd ->
         val b = Geo.branch(i)
         for (n in 0..16) {
             val p = Geo.pt(b, n / 16f)
@@ -171,7 +171,7 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float, lift: Float = 0f) {
     }
 }
 
-fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f, lift: Float = 0f, t: Float = -1f) {
+fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f, lift: Float = 0f, t: Float = -1f, treeIdx: Int = 0) {
     val w = size.width
     val h = size.height
     val sc = minOf(w / TREE_VIEW_W, h * (1f - lift) / 520f)
@@ -179,7 +179,8 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
     val oy = h * (1f - lift) - 520f * sc
     val ts = Logic.treeScale(s)
     val dd = Logic.drawdown(s).toFloat()
-    val total = Logic.total(s).coerceAtLeast(1.0)
+    val hs = Logic.treeHoldings(s, treeIdx)
+    val total = hs.sumOf { Logic.value(s, it) }.coerceAtLeast(1.0)
     val bloom = Logic.reachedGoal(s)
     val pivot = Offset(200f, 505f)
 
@@ -203,7 +204,7 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
             drawTrunk()
             val hue0 = foliageHue(dd)
             val aliveAll = (1f - dd * 1.6f).coerceIn(0f, 1f)
-            if (s.holdings.isNotEmpty()) {
+            if (hs.isNotEmpty()) {
                 val crown = listOf(
                     Triple(200f, 238f, 30f), Triple(174f, 252f, 24f), Triple(226f, 252f, 24f),
                     Triple(184f, 218f, 22f), Triple(216f, 218f, 22f), Triple(200f, 200f, 18f)
@@ -211,7 +212,7 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                 drawFoliage(crown.take(1 + Math.round((crown.size - 1) * aliveAll)), hue0)
             }
 
-            s.holdings.forEachIndexed { i, hd ->
+            hs.forEachIndexed { i, hd ->
                 val b = Geo.branch(i)
                 val share = (Logic.value(s, hd) / total).toFloat()
                 drawTaperedBranch(b, maxOf(7f, 8f + share * 16f))
@@ -272,7 +273,7 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, outline)
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, fill)
             }
-            drawCritters(s, if (t < 0f) -1f else t * 60f)
+            drawCritters(hs.size, if (t < 0f) -1f else t * 60f)
         }
     }
 
