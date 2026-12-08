@@ -11,6 +11,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -331,6 +334,8 @@ fun Root(vm: PTViewModel) {
     val s = vm.state
     val ctx = LocalContext.current
     val water = remember { Animatable(0f) }
+    var showUi by remember { mutableStateOf(true) }
+    val lift by animateFloatAsState(if (showUi) 0.17f else 0.04f, tween(350), label = "lift")
 
     LaunchedEffect(vm.waterKey) {
         if (vm.waterKey > 0) {
@@ -352,9 +357,9 @@ fun Root(vm: PTViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        TreeView(vm, water.value)
+        TreeView(vm, water.value, lift)
 
-        Column(Modifier.align(Alignment.TopCenter).systemBarsPadding().padding(10.dp)) { TopCard(vm) }
+        if (showUi) Column(Modifier.align(Alignment.TopCenter).systemBarsPadding().padding(10.dp)) { TopCard(vm) }
 
         if (s.holdings.isEmpty() && s.goal > 0) {
             Text(
@@ -373,7 +378,12 @@ fun Root(vm: PTViewModel) {
                     Text(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.inverseOnSurface, fontSize = 14.sp)
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.End) {
+                FilledTonalButton({ showUi = !showUi }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) {
+                    Text(if (showUi) "🙈 ซ่อน" else "👁 แสดงเมนู", maxLines = 1, fontSize = 13.sp)
+                }
+            }
+            if (showUi) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button({ vm.sheet = Sheet.Search }, Modifier.weight(1f)) { Text("＋ เพิ่ม", maxLines = 1) }
                 Button({ vm.sheet = Sheet.Buy(null) }, Modifier.weight(1f)) { Text("💧 รดน้ำ", maxLines = 1) }
                 OutlinedButton({ vm.sheet = Sheet.History }, Modifier.weight(1f)) { Text("🧺 ประวัติ", maxLines = 1) }
@@ -385,7 +395,7 @@ fun Root(vm: PTViewModel) {
 }
 
 @Composable
-fun TreeView(vm: PTViewModel, water: Float) {
+fun TreeView(vm: PTViewModel, water: Float, lift: Float) {
     val s = vm.state
     val pct = Logic.dayChange(s).second
     val m = Logic.mood(pct)
@@ -396,11 +406,12 @@ fun TreeView(vm: PTViewModel, water: Float) {
     val sway by inf.animateFloat(-0.4f, 1f, infiniteRepeatable(tween(mood.swayMs), RepeatMode.Reverse), label = "sway")
     val pulse by inf.animateFloat(1f, 1.18f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "pulse")
     val cur = rememberUpdatedState(s)
+    val curLift = rememberUpdatedState(lift)
 
     Canvas(
         Modifier.fillMaxSize().pointerInput(Unit) {
             detectTapGestures { pos ->
-                val hit = hitTest(cur.value, pos.x, pos.y, size.width.toFloat(), size.height.toFloat())
+                val hit = hitTest(cur.value, pos.x, pos.y, size.width.toFloat(), size.height.toFloat(), curLift.value)
                 when (hit) {
                     is Hit.FruitHit -> vm.sheet = Sheet.FruitSheet(hit.id)
                     is Hit.BranchHit -> vm.sheet = Sheet.Branch(hit.symbol)
@@ -410,7 +421,7 @@ fun TreeView(vm: PTViewModel, water: Float) {
         }
     ) {
         drawSky(m, fast, slow)
-        drawTree(s, pulse, sway * mood.swayDeg, water)
+        drawTree(s, pulse, sway * mood.swayDeg, water, lift)
     }
 }
 

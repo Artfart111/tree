@@ -56,10 +56,10 @@ sealed interface Hit {
     data class BranchHit(val symbol: String) : Hit
 }
 
-fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float): Hit? {
-    val sc = minOf(w / 400f, h / 520f)
+fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0f): Hit? {
+    val sc = minOf(w / 400f, h * (1f - lift) / 520f)
     val ox = (w - 400f * sc) / 2f
-    val oy = h - 520f * sc
+    val oy = h * (1f - lift) - 520f * sc
     val ts = Logic.treeScale(s)
     val vx = (x - ox) / sc
     val vy = (y - oy) / sc
@@ -159,12 +159,12 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
     }
 }
 
-fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f) {
+fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f, lift: Float = 0f) {
     val w = size.width
     val h = size.height
-    val sc = minOf(w / 400f, h / 520f)
+    val sc = minOf(w / 400f, h * (1f - lift) / 520f)
     val ox = (w - 400f * sc) / 2f
-    val oy = h - 520f * sc
+    val oy = h * (1f - lift) - 520f * sc
     val ts = Logic.treeScale(s)
     val dd = Logic.drawdown(s).toFloat()
     val total = Logic.total(s).coerceAtLeast(1.0)
