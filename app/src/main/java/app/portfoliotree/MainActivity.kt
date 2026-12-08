@@ -87,8 +87,24 @@ import java.util.Locale
 
 // ---------------------------------------------------------------- helpers
 
-fun usd(x: Double): String = String.format(Locale.US, "\$%,.2f", x)
-fun usd0(x: Double): String = String.format(Locale.US, "\$%,.0f", x)
+/** Formats an amount stored in USD, in the display currency (USD or THB). */
+fun usd(x: Double): String =
+    if (Fmt.cur == "THB" && Fmt.fx > 0) String.format(Locale.US, "฿%,.2f", x * Fmt.fx) else String.format(Locale.US, "\$%,.2f", x)
+fun usd0(x: Double): String =
+    if (Fmt.cur == "THB" && Fmt.fx > 0) String.format(Locale.US, "฿%,.0f", x * Fmt.fx) else String.format(Locale.US, "\$%,.0f", x)
+fun usd4(x: Double): String =
+    if (Fmt.cur == "THB" && Fmt.fx > 0) String.format(Locale.US, "฿%.4f", x * Fmt.fx) else String.format(Locale.US, "\$%.4f", x)
+fun trimNum(x: Double): String = if (x == Math.floor(x)) x.toLong().toString() else String.format(Locale.US, "%.1f", x)
+fun compact(v: Double, thb: Boolean): String {
+    val sym = if (thb) "฿" else "\$"
+    return sym + when {
+        v >= 1_000_000 -> trimNum(v / 1_000_000) + "M"
+        v >= 1_000 -> trimNum(v / 1_000) + "K"
+        else -> trimNum(v)
+    }
+}
+
+enum class AmtKind { UNITS, USD, THB }
 fun pctText(p: Double): String = (if (p >= 0) "+" else "−") + String.format(Locale.US, "%.2f%%", Math.abs(p))
 fun thDate(d: String): String = try {
     LocalDate.parse(d).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale("th")))
@@ -140,10 +156,39 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setGoal(g: Double) { change { it.copy(goal = g) } }
+    fun setGoal(g: Double, cur: String) { change { it.copy(goal = g, goalCur = cur) } }
+
+    fun setCurrency(cur: String) {
+        if (cur == "THB" && state.fx <= 0.0) {
+            viewModelScope.launch {
+                busy = true
+                val e = Sync.fetchFx(ctx, state.apiKey)
+                state = Store.update(ctx) { it }
+                if (state.fx > 0.0) change { it.copy(currency = "THB") } else msg = e ?: "ดึงอัตราแลกเปลี่ยนไม่ได้ ตั้งอัตราเองในหน้าตั้งค่า"
+                busy = false
+            }
+        } else {
+            change { it.copy(currency = cur) }
+        }
+    }
+
+    fun fetchFx() {
+        viewModelScope.launch {
+            busy = true
+            val e = Sync.fetchFx(ctx, state.apiKey)
+            state = Store.update(ctx) { it }
+            msg = e ?: "อัปเดตอัตราแลกเปลี่ยนแล้ว"
+            busy = false
+        }
+    }
+
+    fun setFxManual(r: Double) {
+        change { it.copy(fx = r, fxManual = true, fxFetchedAt = System.currentTimeMillis()) }
+        msg = "ตั้งอัตรา 1 USD = " + String.format(Locale.US, "%.2f", r) + " THB แล้ว"
+    }
     fun setKey(k: String) { change { it.copy(apiKey = k.trim()) } }
 
-    fun addHolding(hit: SearchHit, units: Double, existing: Boolean) {
+    fun addHolding(hit: SearchHit, value: Double, kind: AmtKind, existing: Boolean) {
         viewModelScope.launch {
             if (busy) return@launch
             val key = state.apiKey
@@ -151,8 +196,23 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
             busy = true
             val err = Sync.fetchSymbol(ctx, hit.symbol, key)
             val q = Store.load(ctx).quotes[hit.symbol]
-            if (q == null) {
+            if (q == null || q.price <= 0.0) {
                 msg = err ?: "ดึงราคาไม่ได้"
+                busy = false
+                return@launch
+            }
+            var fx = Store.load(ctx).fx
+            if (kind == AmtKind.THB && fx <= 0.0) {
+                Sync.fetchFx(ctx, key)
+                fx = Store.load(ctx).fx
+            }
+            val units = when (kind) {
+                AmtKind.UNITS -> value
+                AmtKind.USD -> value / q.price
+                AmtKind.THB -> if (fx > 0.0) value / fx / q.price else 0.0
+            }
+            if (units <= 0.0) {
+                msg = if (kind == AmtKind.THB) "ยังไม่มีอัตราแลกเปลี่ยน ตั้งอัตราในหน้าตั้งค่าก่อน" else "คำนวณจำนวนหน่วยไม่ได้"
                 busy = false
                 return@launch
             }
@@ -171,7 +231,8 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             sheet = null
-            msg = if (err != null) "เพิ่มแล้ว แต่ดึงปันผลไม่สำเร็จ: $err" else "${hit.symbol} งอกเป็นกิ่งใหม่แล้ว"
+            val u = String.format(Locale.US, "%.4f", units)
+            msg = if (err != null) "เพิ่มแล้ว ($u หน่วย) แต่ดึงปันผลไม่สำเร็จ: $err" else "${hit.symbol} งอกเป็นกิ่งใหม่แล้ว ($u หน่วย)"
             busy = false
         }
     }
@@ -379,8 +440,8 @@ fun TopCard(vm: PTViewModel) {
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(progress = { Logic.progress(s).toFloat() }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    if (Logic.reachedGoal(s)) "🌸 ถึงเป้าหมาย ${usd0(s.goal)} แล้ว ต้นไม้ออกดอก"
-                    else "ความคืบหน้า ${String.format(Locale.US, "%.1f", total / s.goal * 100)}% ของเป้า ${usd0(s.goal)}",
+                    if (Logic.reachedGoal(s)) "🌸 ถึงเป้าหมาย ${usd0(Logic.goalUsd(s))} แล้ว ต้นไม้ออกดอก"
+                    else "ความคืบหน้า ${String.format(Locale.US, "%.1f", total / Logic.goalUsd(s) * 100)}% ของเป้า ${usd0(Logic.goalUsd(s))}",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -439,19 +500,27 @@ fun SheetHost(vm: PTViewModel) {
 
 @Composable
 fun GoalSheet(vm: PTViewModel, first: Boolean) {
-    var t by remember { mutableStateOf(if (vm.state.goal > 0) vm.state.goal.toLong().toString() else "10000") }
+    val s = vm.state
+    val thb = Fmt.cur == "THB" && Fmt.fx > 0
+    val cur = if (thb) "THB" else "USD"
+    var t by remember {
+        mutableStateOf(
+            if (s.goal > 0) Math.round(if (thb) Logic.goalUsd(s) * Fmt.fx else Logic.goalUsd(s)).toString()
+            else if (thb) "300000" else "10000"
+        )
+    }
     Title("🎯 เป้าหมายมูลค่าพอร์ต")
-    Sub((if (first) "ต้นไม้จะโตเต็มวัยเมื่อพอร์ตถึงเป้าหมายนี้ ตั้งใหม่ได้ภายหลัง" else "ต้นไม้จะปรับความสูงตามเป้าหมายใหม่ทันที") + " (ดอลลาร์สหรัฐ)")
-    NumField(t, { t = it }, "เป้าหมาย (USD)")
+    Sub((if (first) "ต้นไม้จะโตเต็มวัยเมื่อพอร์ตถึงเป้าหมายนี้ ตั้งใหม่ได้ภายหลัง" else "ต้นไม้จะปรับความสูงตามเป้าหมายใหม่ทันที") + " (สกุลเงิน $cur)")
+    NumField(t, { t = it }, "เป้าหมาย ($cur)")
     Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(10000, 50000, 100000, 1000000).forEach { v ->
-            FilterChip(selected = false, onClick = { t = v.toString() }, label = { Text(usd0(v.toDouble()), fontSize = 12.sp) })
+        (if (thb) listOf(100000, 500000, 1000000, 5000000) else listOf(10000, 50000, 100000, 1000000)).forEach { v ->
+            FilterChip(selected = false, onClick = { t = v.toString() }, label = { Text(compact(v.toDouble(), thb), fontSize = 12.sp, maxLines = 1, softWrap = false) })
         }
     }
     Button({
         val g = num(t)
         if (g == null || g <= 0) { vm.msg = "กรอกเป้าหมายมากกว่า 0" } else {
-            vm.setGoal(g)
+            vm.setGoal(g, cur)
             vm.sheet = if (first && vm.state.apiKey.isBlank()) Sheet.Settings else null
         }
     }, Modifier.fillMaxWidth()) { Text(if (first) "เริ่มปลูกต้นไม้" else "บันทึกเป้าหมาย") }
@@ -505,13 +574,38 @@ fun SearchSheet(vm: PTViewModel) {
 
 @Composable
 fun AddSheet(vm: PTViewModel, hit: SearchHit) {
-    var units by remember { mutableStateOf("1") }
+    var kind by remember { mutableStateOf(if (Fmt.cur == "THB" && Fmt.fx > 0) AmtKind.THB else AmtKind.USD) }
+    var v by remember { mutableStateOf(if (kind == AmtKind.THB) "15000" else "500") }
     var existing by remember { mutableStateOf(true) }
     val owned = vm.state.holdings.find { it.symbol == hit.symbol }
     Title(hit.symbol)
     Sub(hit.name + " · " + hit.type)
     if (owned != null) Line("ถืออยู่แล้ว", String.format(Locale.US, "%.4f", owned.units) + " หน่วย")
-    NumField(units, { units = it }, "จำนวนหน่วยที่ต้องการเพิ่ม")
+    Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(AmtKind.USD to "เงิน USD", AmtKind.THB to "เงิน THB", AmtKind.UNITS to "จำนวนหน่วย").forEach { (k, label) ->
+            FilterChip(
+                selected = kind == k,
+                onClick = {
+                    kind = k
+                    v = when (k) { AmtKind.UNITS -> "1"; AmtKind.USD -> "500"; AmtKind.THB -> "15000" }
+                },
+                label = { Text(label, maxLines = 1) }
+            )
+        }
+    }
+    NumField(
+        v, { v = it },
+        when (kind) {
+            AmtKind.UNITS -> "จำนวนหน่วยที่ต้องการเพิ่ม"
+            AmtKind.USD -> "จำนวนเงินที่ลงทุน (USD)"
+            AmtKind.THB -> "จำนวนเงินที่ลงทุน (THB)"
+        }
+    )
+    Text(
+        if (kind == AmtKind.UNITS) "บันทึกตามจำนวนหน่วยที่ใส่"
+        else "ระบบจะคำนวณจำนวนหน่วยจากราคาล่าสุด" + (if (kind == AmtKind.THB) "และอัตราแลกเปลี่ยน USD/THB" else ""),
+        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp)
+    )
     if (owned == null) {
         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -527,10 +621,10 @@ fun AddSheet(vm: PTViewModel, hit: SearchHit) {
     }
     Text("ระบบจะดึงราคาและปฏิทินปันผลให้อัตโนมัติ (ใช้โควตาคีย์ประมาณ 2 ครั้ง)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Button({
-        val u = num(units)
-        if (u == null || u <= 0) vm.msg = "กรอกจำนวนหน่วยมากกว่า 0"
+        val x = num(v)
+        if (x == null || x <= 0) vm.msg = "กรอกจำนวนมากกว่า 0"
         else if (owned == null && vm.state.holdings.size >= 8) vm.msg = "ต้นไม้มีได้สูงสุด 8 กิ่ง"
-        else vm.addHolding(hit, u, existing)
+        else vm.addHolding(hit, x, kind, existing)
     }, Modifier.fillMaxWidth().padding(top = 10.dp), enabled = !vm.busy) { Text(if (vm.busy) "กำลังเพิ่ม…" else "🌱 เพิ่มลงต้นไม้") }
     TextButton({ vm.sheet = Sheet.Search }) { Text("กลับไปค้นหา") }
 }
@@ -591,7 +685,7 @@ fun FruitSheetView(vm: PTViewModel, id: String) {
     Sub(if (f.ripe) "สุกแล้ว พร้อมเก็บเกี่ยว" else "ยังไม่สุก")
     Line("วันจ่ายตามประกาศ", thDate(f.payDate))
     Line("ยอดที่จะได้ (ก่อนหักภาษี)", usd(amt))
-    Line("ต่อหน่วย", String.format(Locale.US, "\$%.4f", f.perUnit))
+    Line("ต่อหน่วย", usd4(f.perUnit))
     if (f.ripe) {
         if (p > 0) Line("ถ้าลงทุนต่อ จะได้เพิ่ม", String.format(Locale.US, "%.4f", amt / p) + " หน่วย")
         Text("การเก็บเกี่ยวนี้บันทึกในแอปเท่านั้น ไม่ได้โอนเงินหรือซื้อขายในบัญชีโบรกเกอร์ของคุณ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
@@ -609,19 +703,32 @@ fun BuySheet(vm: PTViewModel, start: String?) {
     val s = vm.state
     if (s.holdings.isEmpty()) { Title("💧 รดน้ำต้นไม้"); Sub("ยังไม่มีสินทรัพย์ เพิ่มสินทรัพย์ก่อน"); return }
     var sym by remember { mutableStateOf(start ?: s.holdings.first().symbol) }
-    var amt by remember { mutableStateOf("500") }
+    var thb by remember { mutableStateOf(Fmt.cur == "THB" && Fmt.fx > 0) }
+    var amt by remember { mutableStateOf(if (thb) "15000" else "500") }
     Title("💧 รดน้ำต้นไม้")
     Sub("บันทึกการซื้อเพิ่มในแอป ที่ราคาล่าสุด ไม่ได้ส่งคำสั่งซื้อจริง")
     Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         s.holdings.forEach { h -> FilterChip(selected = h.symbol == sym, onClick = { sym = h.symbol }, label = { Text(h.symbol) }) }
     }
-    NumField(amt, { amt = it }, "จำนวนเงิน (USD)")
+    Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = !thb, onClick = { thb = false; amt = "500" }, label = { Text("เงิน USD") })
+        FilterChip(selected = thb, onClick = { thb = true; amt = "15000" }, label = { Text("เงิน THB") })
+    }
+    NumField(amt, { amt = it }, if (thb) "จำนวนเงิน (THB)" else "จำนวนเงิน (USD)")
     Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(100, 500, 1000, 5000).forEach { v -> FilterChip(selected = false, onClick = { amt = v.toString() }, label = { Text("\$$v") }) }
+        (if (thb) listOf(1000, 5000, 15000, 30000) else listOf(100, 500, 1000, 5000)).forEach { v ->
+            FilterChip(selected = false, onClick = { amt = v.toString() }, label = { Text(compact(v.toDouble(), thb), maxLines = 1, softWrap = false) })
+        }
     }
     Button({
         val a = num(amt)
-        if (a == null || a <= 0) vm.msg = "กรอกจำนวนเงินมากกว่า 0" else vm.buyMore(sym, a)
+        if (a == null || a <= 0) { vm.msg = "กรอกจำนวนเงินมากกว่า 0"; return@Button }
+        if (thb) {
+            if (vm.state.fx <= 0.0) { vm.msg = "ยังไม่มีอัตราแลกเปลี่ยน ตั้งอัตราในหน้าตั้งค่าก่อน"; return@Button }
+            vm.buyMore(sym, a / vm.state.fx)
+        } else {
+            vm.buyMore(sym, a)
+        }
     }, Modifier.fillMaxWidth()) { Text("รดน้ำ") }
 }
 
@@ -640,6 +747,7 @@ fun HistorySheet(vm: PTViewModel) {
 fun SettingsSheet(vm: PTViewModel) {
     val s = vm.state
     var key by remember { mutableStateOf(s.apiKey) }
+    var fxText by remember { mutableStateOf(if (s.fx > 0) String.format(Locale.US, "%.2f", s.fx) else "") }
     var confirm by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     Title("⚙ ตั้งค่า")
@@ -652,15 +760,36 @@ fun SettingsSheet(vm: PTViewModel) {
         vm.sheet = null
         vm.refresh(0L)
     }, Modifier.fillMaxWidth()) { Text("บันทึกคีย์และดึงข้อมูล") }
-    Spacer(Modifier.height(8.dp))
-    OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(s.goal)})") }
+
+    Spacer(Modifier.height(14.dp))
+    Text("สกุลเงินที่แสดง", fontWeight = FontWeight.Bold)
+    Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = s.currency == "USD", onClick = { vm.setCurrency("USD") }, label = { Text("ดอลลาร์ (USD)") })
+        FilterChip(selected = s.currency == "THB", onClick = { vm.setCurrency("THB") }, label = { Text("บาท (THB)") })
+    }
+    val rateInfo = if (s.fx > 0) {
+        "1 USD = " + String.format(Locale.US, "%.4f", s.fx) + " THB" + (if (s.fxManual) " (ตั้งเอง)" else " (ดึงอัตโนมัติ)")
+    } else "ยังไม่มีอัตราแลกเปลี่ยน"
+    Text(rateInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    NumField(fxText, { fxText = it }, "อัตรา THB ต่อ 1 USD")
+    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ vm.fetchFx() }, Modifier.weight(1f), enabled = !vm.busy) { Text("ดึงอัตโนมัติ", maxLines = 1) }
+        OutlinedButton({
+            val r = num(fxText)
+            if (r == null || r <= 0) vm.msg = "กรอกอัตราแลกเปลี่ยนมากกว่า 0" else vm.setFxManual(r)
+        }, Modifier.weight(1f)) { Text("ใช้อัตรานี้", maxLines = 1) }
+    }
+
+    Spacer(Modifier.height(10.dp))
+    OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(Logic.goalUsd(s))})") }
     TextButton({ if (!confirm) confirm = true else vm.resetAll() }) {
         Text(if (confirm) "แตะอีกครั้งเพื่อล้างข้อมูลทั้งหมด" else "ล้างข้อมูลและเริ่มใหม่", color = MaterialTheme.colorScheme.error)
     }
     Spacer(Modifier.height(8.dp))
     Text(
         "ข้อมูลตลาดมาจากผู้ให้บริการภายนอก คีย์ฟรีอัปเดตราคาสิ้นวันและมีโควตาต่อวันจำกัด ข้อมูลอาจล่าช้าหรือคลาดเคลื่อน " +
-            "แอปนี้ไม่ใช่คำแนะนำการลงทุน และไม่ได้เชื่อมบัญชีโบรกเกอร์หรือส่งคำสั่งซื้อขาย ตลาดสหรัฐฯ และสกุลเงินดอลลาร์เท่านั้น",
+            "อัตราแลกเปลี่ยนเป็นค่าอ้างอิง อาจต่างจากอัตราของโบรกเกอร์หรือธนาคาร " +
+            "แอปนี้ไม่ใช่คำแนะนำการลงทุน และไม่ได้เชื่อมบัญชีโบรกเกอร์หรือส่งคำสั่งซื้อขาย ตลาดสหรัฐฯ เท่านั้น",
         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }

@@ -280,7 +280,7 @@ fun renderWidgetBitmap(s: AppState, w: Int, h: Int): Bitmap {
     nc.drawRoundRect(24f, 24f, w - 24f, 24f + h * 0.30f, 32f, 32f, bar)
     val t = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); isFakeBoldText = true }
     t.textSize = h * 0.095f
-    nc.drawText(String.format(java.util.Locale.US, "$%,.2f", Logic.total(s)), 48f, 24f + h * 0.095f + 10f, t)
+    nc.drawText(usd(Logic.total(s)), 48f, 24f + h * 0.095f + 10f, t)
     t.textSize = h * 0.058f
     t.isFakeBoldText = false
     val sign = if (pct >= 0) "▲ +" else "▼ −"

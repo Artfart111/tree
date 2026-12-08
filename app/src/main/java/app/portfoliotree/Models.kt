@@ -31,8 +31,20 @@ data class AppState(
     val harvested: Set<String> = emptySet(),
     val history: List<HistoryItem> = emptyList(),
     val peak: Double = 0.0,
-    val ripeNotified: Int = 0
+    val ripeNotified: Int = 0,
+    val currency: String = "USD",
+    val fx: Double = 0.0,
+    val fxFetchedAt: Long = 0L,
+    val fxManual: Boolean = false,
+    val goalCur: String = "USD"
 )
+
+/** Display currency settings shared with formatting helpers. Amounts are always stored in USD. */
+object Fmt {
+    @Volatile var cur: String = "USD"
+    @Volatile var fx: Double = 0.0
+    fun set(s: AppState) { cur = s.currency; fx = s.fx }
+}
 
 fun AppState.toJson(): JSONObject {
     val o = JSONObject()
@@ -41,6 +53,11 @@ fun AppState.toJson(): JSONObject {
     o.put("cash", cash)
     o.put("peak", peak)
     o.put("ripeNotified", ripeNotified)
+    o.put("currency", currency)
+    o.put("fx", fx)
+    o.put("fxFetchedAt", fxFetchedAt)
+    o.put("fxManual", fxManual)
+    o.put("goalCur", goalCur)
 
     val hs = JSONArray()
     holdings.forEach { h ->
@@ -165,7 +182,12 @@ fun appStateFromJson(o: JSONObject): AppState {
         harvested = hv,
         history = hi,
         peak = o.optDouble("peak", 0.0),
-        ripeNotified = o.optInt("ripeNotified", 0)
+        ripeNotified = o.optInt("ripeNotified", 0),
+        currency = o.optString("currency", "USD"),
+        fx = o.optDouble("fx", 0.0),
+        fxFetchedAt = o.optLong("fxFetchedAt", 0L),
+        fxManual = o.optBoolean("fxManual", false),
+        goalCur = o.optString("goalCur", "USD")
     )
 }
 
@@ -175,17 +197,20 @@ object Store {
     private const val KEY = "state"
 
     fun load(c: Context): AppState {
-        return try {
+        val s = try {
             val raw = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
             if (raw == null) AppState() else appStateFromJson(JSONObject(raw))
         } catch (e: Exception) {
             AppState()
         }
+        Fmt.set(s)
+        return s
     }
 
     @Synchronized
     fun update(c: Context, f: (AppState) -> AppState): AppState {
         val next = Logic.normalize(f(load(c)))
+        Fmt.set(next)
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, next.toJson().toString()).apply()
         return next
     }

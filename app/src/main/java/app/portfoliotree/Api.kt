@@ -66,6 +66,14 @@ object AlphaVantage {
         return Quote(price, prev, g.optString("07. latest trading day"), System.currentTimeMillis())
     }
 
+    fun fxRate(key: String): Double {
+        val j = get("function=CURRENCY_EXCHANGE_RATE&from_currency=USD&to_currency=THB", key)
+        val o = j.optJSONObject("Realtime Currency Exchange Rate")
+        val r = o?.optString("5. Exchange Rate")?.toDoubleOrNull()
+        if (r == null || r <= 0.0) throw ApiException("ดึงอัตราแลกเปลี่ยนไม่ได้")
+        return r
+    }
+
     fun dividends(symbol: String, key: String): List<DivEvent> {
         val j = get("function=DIVIDENDS&symbol=" + URLEncoder.encode(symbol, "UTF-8"), key)
         val arr = j.optJSONArray("data") ?: return emptyList()
@@ -99,6 +107,17 @@ object Sync {
                     delay(1200)
                 }
             }
+            if (!s0.fxManual && (s0.fx <= 0.0 || now - s0.fxFetchedAt > DAY)) {
+                try {
+                    val r = AlphaVantage.fxRate(s0.apiKey)
+                    Store.update(c) { it.copy(fx = r, fxFetchedAt = now) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // FX is optional; keep going with prices
+                }
+                delay(1200)
+            }
             for (h in s0.holdings) {
                 val d = s0.divs[h.symbol]
                 if (d == null || now - d.fetchedAt > 7 * DAY) {
@@ -126,6 +145,23 @@ object Sync {
             delay(1200)
             val ev = AlphaVantage.dividends(symbol, key)
             Store.update(c) { it.copy(divs = it.divs + (symbol to DivCache(ev, System.currentTimeMillis()))) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            err = e.message
+        } catch (e: Exception) {
+            err = "เชื่อมต่อผู้ให้บริการข้อมูลไม่ได้ ลองใหม่เมื่อมีอินเทอร์เน็ต"
+        }
+        err
+    }
+
+    /** Fetches the USD to THB rate. Returns an error message or null. */
+    suspend fun fetchFx(c: Context, key: String): String? = withContext(Dispatchers.IO) {
+        if (key.isBlank()) return@withContext "ยังไม่ได้ใส่คีย์ API ในหน้าตั้งค่า"
+        var err: String? = null
+        try {
+            val r = AlphaVantage.fxRate(key)
+            Store.update(c) { it.copy(fx = r, fxFetchedAt = System.currentTimeMillis(), fxManual = false) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {

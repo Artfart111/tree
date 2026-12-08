@@ -69,9 +69,12 @@ object Logic {
         else -> 6
     }
 
-    fun progress(s: AppState): Double = if (s.goal > 0) minOf(1.0, total(s) / s.goal) else 0.4
+    /** The goal in USD (a goal set in baht is converted at the current rate). */
+    fun goalUsd(s: AppState): Double = if (s.goalCur == "THB" && s.fx > 0) s.goal / s.fx else s.goal
+
+    fun progress(s: AppState): Double = if (s.goal > 0) minOf(1.0, total(s) / goalUsd(s)) else 0.4
     fun treeScale(s: AppState): Float = (0.45 + 0.75 * Math.pow(progress(s), 0.7)).toFloat()
-    fun reachedGoal(s: AppState): Boolean = s.goal > 0 && total(s) >= s.goal
+    fun reachedGoal(s: AppState): Boolean = s.goal > 0 && total(s) >= goalUsd(s)
     fun drawdown(s: AppState): Double = if (s.peak > 0) maxOf(0.0, (s.peak - total(s)) / s.peak) else 0.0
 
     /** Dividend fruits for one holding: payment announced, within 45 days (or already ripe), not yet harvested. */
