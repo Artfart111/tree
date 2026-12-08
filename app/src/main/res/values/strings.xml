@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ต้นไม้พอร์ต</string>
+    <string name="widget_desc">ต้นไม้พอร์ตลงทุน แสดงมูลค่า สภาพอากาศ และจำนวนผลสุก</string>
+</resources>
