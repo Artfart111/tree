@@ -107,7 +107,7 @@ object Sync {
                     delay(1200)
                 }
             }
-            if (!s0.fxManual && (s0.fx <= 0.0 || now - s0.fxFetchedAt > DAY)) {
+            if ((s0.fx <= 0.0 || now - s0.fxFetchedAt > DAY)) {
                 try {
                     val r = AlphaVantage.fxRate(s0.apiKey)
                     Store.update(c) { it.copy(fx = r, fxFetchedAt = now) }

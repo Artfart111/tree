@@ -747,7 +747,6 @@ fun HistorySheet(vm: PTViewModel) {
 fun SettingsSheet(vm: PTViewModel) {
     val s = vm.state
     var key by remember { mutableStateOf(s.apiKey) }
-    var fxText by remember { mutableStateOf(if (s.fx > 0) String.format(Locale.US, "%.2f", s.fx) else "") }
     var confirm by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     Title("⚙ ตั้งค่า")
@@ -768,18 +767,9 @@ fun SettingsSheet(vm: PTViewModel) {
         FilterChip(selected = s.currency == "THB", onClick = { vm.setCurrency("THB") }, label = { Text("บาท (THB)") })
     }
     val rateInfo = if (s.fx > 0) {
-        "1 USD = " + String.format(Locale.US, "%.4f", s.fx) + " THB" + (if (s.fxManual) " (ตั้งเอง)" else " (ดึงอัตโนมัติ)")
+        "1 USD = " + String.format(Locale.US, "%.4f", s.fx) + " THB" + " (อัปเดตอัตโนมัติ)"
     } else "ยังไม่มีอัตราแลกเปลี่ยน"
     Text(rateInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    NumField(fxText, { fxText = it }, "อัตรา THB ต่อ 1 USD")
-    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton({ vm.fetchFx() }, Modifier.weight(1f), enabled = !vm.busy) { Text("ดึงอัตโนมัติ", maxLines = 1) }
-        OutlinedButton({
-            val r = num(fxText)
-            if (r == null || r <= 0) vm.msg = "กรอกอัตราแลกเปลี่ยนมากกว่า 0" else vm.setFxManual(r)
-        }, Modifier.weight(1f)) { Text("ใช้อัตรานี้", maxLines = 1) }
-    }
-
     Spacer(Modifier.height(10.dp))
     OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(Logic.goalUsd(s))})") }
     TextButton({ if (!confirm) confirm = true else vm.resetAll() }) {
