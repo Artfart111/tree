@@ -103,10 +103,11 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
     val h = size.height
     val mood = MOODS[m]
     drawRect(Brush.verticalGradient(listOf(mood.top, mood.bottom)))
+    val u = (w / 400f).coerceAtLeast(1f)
 
     if (m <= 2) {
         val glow = 1f + 0.12f * kotlin.math.sin(slow * 60f)
-        val r = if (m == 2) 26f else 36f
+        val r = (if (m == 2) 26f else 36f) * u * 1.15f
         val c = Offset(w * 0.82f, h * 0.14f)
         drawCircle(Color(0x40FFD84D), r * 1.6f * glow, c)
         drawCircle(Color(0xFFFFD84D), r, c)
@@ -133,9 +134,9 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
         else -> Color.White
     }
     for (i in 0 until nc) {
-        val x = ((slow * (3f + i * 0.4f) + i * 0.23f) % 1f) * (w + 300f) - 150f
+        val x = ((slow * (3f + i * 0.4f) + i * 0.23f) % 1f) * (w + 300f * u) - 150f * u
         val y = h * (0.04f + 0.2f * (((i * 37) % 100) / 100f))
-        val k = 0.8f + (i % 3) * 0.25f
+        val k = (0.8f + (i % 3) * 0.25f) * u * 1.35f
         drawOval(shade, Offset(x - 38f * k, y - 14f * k), Size(76f * k, 28f * k))
         drawOval(shade, Offset(x - 40f * k, y - 22f * k), Size(44f * k, 28f * k))
         drawOval(shade, Offset(x - 12f * k, y - 28f * k), Size(52f * k, 32f * k))
@@ -159,7 +160,7 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
     }
 }
 
-fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f, lift: Float = 0f) {
+fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f, lift: Float = 0f, t: Float = -1f) {
     val w = size.width
     val h = size.height
     val sc = minOf(w / 400f, h * (1f - lift) / 520f)
@@ -245,6 +246,7 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, outline)
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, fill)
             }
+            drawCritters(s, if (t < 0f) -1f else t * 60f)
         }
     }
 

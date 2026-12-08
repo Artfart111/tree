@@ -446,7 +446,7 @@ fun TreeView(vm: PTViewModel, water: Float, lift: Float) {
         }
     ) {
         drawSky(m, fast, slow)
-        drawTree(s, pulse, sway * mood.swayDeg, water, lift)
+        drawTree(s, pulse, sway * mood.swayDeg, water, lift, slow)
     }
 }
 
