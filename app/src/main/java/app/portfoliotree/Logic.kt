@@ -29,13 +29,20 @@ data class Fruit(
     val payDate: String,
     val perUnit: Double,
     val daysLeft: Long,
-    val ripe: Boolean
+    val ripe: Boolean,
+    val est: Boolean = false
 )
 
 object Logic {
     fun today(): String = LocalDate.now().toString()
 
-    fun price(s: AppState, h: Holding): Double = s.quotes[h.symbol]?.price ?: 0.0
+    fun isThai(sym: String): Boolean = sym.endsWith(".BK", ignoreCase = true)
+
+    /** Converts a price/amount quoted in the asset's own currency (THB for SET stocks, USD otherwise) to USD. */
+    fun toUsd(s: AppState, sym: String, native: Double): Double =
+        if (isThai(sym)) (if (s.fx > 0) native / s.fx else 0.0) else native
+
+    fun price(s: AppState, h: Holding): Double = toUsd(s, h.symbol, s.quotes[h.symbol]?.price ?: 0.0)
     fun value(s: AppState, h: Holding): Double = h.units * price(s, h)
     fun total(s: AppState): Double = s.holdings.sumOf { value(s, it) }
 
@@ -53,8 +60,8 @@ object Logic {
         var chg = 0.0
         for (h in s.holdings) {
             val q = s.quotes[h.symbol] ?: continue
-            base += h.unitsBase * q.prevClose
-            chg += h.unitsBase * (q.price - q.prevClose)
+            base += h.unitsBase * toUsd(s, h.symbol, q.prevClose)
+            chg += h.unitsBase * toUsd(s, h.symbol, q.price - q.prevClose)
         }
         return Pair(chg, if (base > 0) chg / base * 100.0 else 0.0)
     }
@@ -91,7 +98,9 @@ object Logic {
             if (!eligible || id in s.harvested) continue
             val dl = ChronoUnit.DAYS.between(td, pay)
             if (dl > 45) continue
-            out.add(Fruit(id, h.symbol, e.payDate, e.amount, dl, dl <= 0))
+            val per = toUsd(s, h.symbol, e.amount)
+            if (per <= 0.0) continue
+            out.add(Fruit(id, h.symbol, e.payDate, per, dl, dl <= 0, e.est))
         }
         return out.sortedBy { it.payDate }.take(5)
     }

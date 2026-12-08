@@ -197,7 +197,6 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (busy) return@launch
             val key = state.apiKey
-            if (key.isBlank()) { msg = "ใส่คีย์ API ในหน้าตั้งค่าก่อน"; return@launch }
             busy = true
             val err = Sync.fetchSymbol(ctx, hit.symbol, key)
             val q = Store.load(ctx).quotes[hit.symbol]
@@ -207,14 +206,16 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             var fx = Store.load(ctx).fx
-            if (kind == AmtKind.THB && fx <= 0.0) {
+            val thai = Logic.isThai(hit.symbol)
+            if ((kind == AmtKind.THB || thai) && fx <= 0.0) {
                 Sync.fetchFx(ctx, key)
                 fx = Store.load(ctx).fx
             }
+            val pUsd = if (thai) (if (fx > 0.0) q.price / fx else 0.0) else q.price
             val units = when (kind) {
                 AmtKind.UNITS -> value
-                AmtKind.USD -> value / q.price
-                AmtKind.THB -> if (fx > 0.0) value / fx / q.price else 0.0
+                AmtKind.USD -> if (pUsd > 0.0) value / pUsd else 0.0
+                AmtKind.THB -> if (fx > 0.0 && pUsd > 0.0) value / fx / pUsd else 0.0
             }
             if (units <= 0.0) {
                 msg = if (kind == AmtKind.THB) "ยังไม่มีอัตราแลกเปลี่ยน ตั้งอัตราในหน้าตั้งค่าก่อน" else "คำนวณจำนวนหน่วยไม่ได้"
@@ -226,12 +227,12 @@ class PTViewModel(app: Application) : AndroidViewModel(app) {
                 if (s.holdings.any { it.symbol == hit.symbol }) {
                     s.copy(
                         holdings = s.holdings.map { if (it.symbol == hit.symbol) it.copy(units = it.units + units) else it },
-                        peak = s.peak + units * q.price
+                        peak = s.peak + units * pUsd
                     )
                 } else {
                     s.copy(
                         holdings = s.holdings + Holding(hit.symbol, hit.name, units, 0, today, existing, 0.0, today),
-                        peak = s.peak + units * q.price
+                        peak = s.peak + units * pUsd
                     )
                 }
             }
@@ -349,7 +350,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.reload()
-        vm.refresh(5 * 3_600_000L)
+        vm.refresh(15 * 60_000L)
     }
 }
 
@@ -471,7 +472,7 @@ fun TopCard(vm: PTViewModel) {
                         color = if (up) Color(0xFF13795B) else Color(0xFFB42318), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
-                TextButton({ vm.refresh(1 * 3_600_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+                TextButton({ vm.refresh(2 * 60_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }
             }
             if (s.goal > 0) {
                 Spacer(Modifier.height(6.dp))
@@ -559,7 +560,7 @@ fun GoalSheet(vm: PTViewModel, first: Boolean) {
         val g = num(t)
         if (g == null || g <= 0) { vm.msg = "กรอกเป้าหมายมากกว่า 0" } else {
             vm.setGoal(g, cur)
-            vm.sheet = if (first && vm.state.apiKey.isBlank()) Sheet.Settings else null
+            vm.sheet = null
         }
     }, Modifier.fillMaxWidth()) { Text(if (first) "เริ่มปลูกต้นไม้" else "บันทึกเป้าหมาย") }
 }
@@ -572,12 +573,7 @@ fun SearchSheet(vm: PTViewModel) {
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Title("🔎 ค้นหาสินทรัพย์")
-    Sub("หุ้นและ ETF ตลาดสหรัฐฯ พิมพ์สัญลักษณ์หรือชื่อภาษาอังกฤษ เช่น VOO, SCHD, Apple")
-    if (vm.state.apiKey.isBlank()) {
-        Text("ยังไม่ได้ใส่คีย์ API", color = MaterialTheme.colorScheme.error)
-        TextButton({ vm.sheet = Sheet.Settings }) { Text("ไปหน้าตั้งค่า") }
-        return
-    }
+    Sub("หุ้นและ ETF ตลาดสหรัฐฯ และหุ้นไทย (SET) พิมพ์สัญลักษณ์หรือชื่อ เช่น VOO, SCHD, Apple, PTT, CPALL")
     OutlinedTextField(q, { q = it }, label = { Text("สัญลักษณ์หรือชื่อ") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     Button(
         {
@@ -585,9 +581,9 @@ fun SearchSheet(vm: PTViewModel) {
             scope.launch {
                 loading = true; err = null
                 try {
-                    val r = withContext(Dispatchers.IO) { AlphaVantage.search(q.trim(), vm.state.apiKey) }
+                    val r = withContext(Dispatchers.IO) { Market.search(q.trim(), vm.state.apiKey) }
                     res = r
-                    if (r.isEmpty()) err = "ไม่พบ “${q.trim()}” ในตลาดสหรัฐฯ ลองสัญลักษณ์อื่น"
+                    if (r.isEmpty()) err = "ไม่พบ “${q.trim()}” ลองสัญลักษณ์อื่น (หุ้นไทยพิมพ์เช่น PTT หรือ PTT.BK)"
                 } catch (e: ApiException) {
                     err = e.message
                 } catch (e: Exception) {
@@ -657,7 +653,7 @@ fun AddSheet(vm: PTViewModel, hit: SearchHit) {
             Switch(existing, { existing = it })
         }
     }
-    Text("ระบบจะดึงราคาและปฏิทินปันผลให้อัตโนมัติ (ใช้โควตาคีย์ประมาณ 2 ครั้ง)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("ระบบจะดึงราคาและปฏิทินปันผลให้อัตโนมัติ (หุ้นไทยไม่กินโควตาคีย์)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Button({
         val x = num(v)
         if (x == null || x <= 0) vm.msg = "กรอกจำนวนมากกว่า 0"
@@ -681,7 +677,7 @@ fun BranchSheet(vm: PTViewModel, sym: String) {
     Sub(h.name)
     Line("มูลค่าที่ถือ", usd(Logic.value(s, h)))
     Line("จำนวนหน่วย", String.format(Locale.US, "%.4f", h.units))
-    Line("ราคาล่าสุด", if (q != null) usd(q.price) + " (" + thDate(q.tradingDay) + ")" else "ยังไม่มี")
+    Line("ราคาล่าสุด", if (q != null) (if (Logic.isThai(sym)) String.format(Locale.US, "฿%.2f", q.price) else usd(q.price)) + " (" + thDate(q.tradingDay) + ")" else "ยังไม่มี")
     Line("สัดส่วนในพอร์ต", String.format(Locale.US, "%.1f%%", Logic.value(s, h) / total * 100))
     val dc = s.divs[sym]
     Spacer(Modifier.height(8.dp))
@@ -691,7 +687,7 @@ fun BranchSheet(vm: PTViewModel, sym: String) {
     else if (dc.events.isEmpty()) Sub("สินทรัพย์นี้ไม่มีข้อมูลปันผล กิ่งจึงออกดอกแทนผลไม้")
     else if (fs.isEmpty()) Sub("ยังไม่มีงวดที่ประกาศวันจ่ายใน 45 วันข้างหน้า")
     fs.forEach { f ->
-        Line(thDate(f.payDate) + if (f.ripe) " · สุกแล้ว" else " · อีก ${f.daysLeft} วัน", usd(h.units * f.perUnit))
+        Line(thDate(f.payDate) + (if (f.est) " (ประมาณ)" else "") + (if (f.ripe) " · สุกแล้ว" else " · อีก ${f.daysLeft} วัน"), usd(h.units * f.perUnit))
     }
     Spacer(Modifier.height(10.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -724,6 +720,7 @@ fun FruitSheetView(vm: PTViewModel, id: String) {
     Line("วันจ่ายตามประกาศ", thDate(f.payDate))
     Line("ยอดที่จะได้ (ก่อนหักภาษี)", usd(amt))
     Line("ต่อหน่วย", usd4(f.perUnit))
+    if (f.est) Text("วันจ่ายและจำนวนนี้เป็นการประมาณจากปีก่อน (หุ้นไทยไม่มีวันจ่ายจริงล่วงหน้า) จะปรับให้ตรงเมื่อประกาศจริง", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (f.ripe) {
         if (p > 0) Line("ถ้าลงทุนต่อ จะได้เพิ่ม", String.format(Locale.US, "%.4f", amt / p) + " หน่วย")
         Text("การเก็บเกี่ยวนี้บันทึกในแอปเท่านั้น ไม่ได้โอนเงินหรือซื้อขายในบัญชีโบรกเกอร์ของคุณ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
@@ -788,7 +785,7 @@ fun SettingsSheet(vm: PTViewModel) {
     var confirm by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     Title("⚙ ตั้งค่า")
-    Sub("คีย์ API ใช้ดึงราคาและปันผล เก็บไว้ในเครื่องนี้เท่านั้น")
+    Sub("คีย์ Alpha Vantage ไม่บังคับ ใช้ดึงปฏิทินปันผลหุ้นสหรัฐฯ (ราคาและหุ้นไทยไม่ต้องใช้คีย์) เก็บไว้ในเครื่องนี้เท่านั้น")
     OutlinedTextField(key, { key = it }, label = { Text("คีย์ API ของ Alpha Vantage") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     TextButton({ uri.openUri("https://www.alphavantage.co/support/") }) { Text("เปิดหน้าขอคีย์ฟรี") }
     Button({

@@ -34,6 +34,7 @@ object AlphaVantage {
     }
 
     private fun get(params: String, key: String): JSONObject {
+        if (key.isBlank()) throw ApiException("ยังไม่ได้ใส่คีย์ API ในหน้าตั้งค่า (ใช้กับปันผลหุ้นสหรัฐฯ)")
         if (blocked()) throw QuotaException(QUOTA_MSG)
         val url = URL("$BASE?$params&apikey=" + URLEncoder.encode(key, "UTF-8"))
         val c = url.openConnection() as HttpURLConnection
@@ -105,21 +106,102 @@ object AlphaVantage {
     }
 }
 
-/** Free no-key sources tried first, so the small Alpha Vantage quota is kept for search and dividends. */
-object Market {
-    private fun httpGet(u: String): String {
-        val c = URL(u).openConnection() as HttpURLConnection
-        c.connectTimeout = 12000
-        c.readTimeout = 15000
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) PortfolioTree")
-        try {
-            if (c.responseCode !in 200..299) throw ApiException("HTTP " + c.responseCode)
-            return c.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            c.disconnect()
+private fun httpGet(u: String): String {
+    val c = URL(u).openConnection() as HttpURLConnection
+    c.connectTimeout = 12000
+    c.readTimeout = 15000
+    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) PortfolioTree")
+    try {
+        if (c.responseCode !in 200..299) throw ApiException("HTTP " + c.responseCode)
+        return c.inputStream.bufferedReader().use { it.readText() }
+    } finally {
+        c.disconnect()
+    }
+}
+
+/** Yahoo Finance public endpoints (unofficial, no key): prices and search for US and Thai (.BK) symbols. */
+object Yahoo {
+    private val EXCH_US = setOf("NMS", "NYQ", "NGM", "NCM", "PCX", "ASE", "BTS", "NYS")
+
+    fun quote(symbol: String): Quote {
+        val body = httpGet("https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(symbol, "UTF-8") + "?range=5d&interval=1d")
+        val res = JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+            ?: throw ApiException("yahoo: no result")
+        val meta = res.optJSONObject("meta") ?: throw ApiException("yahoo: no meta")
+        val ts = res.optJSONArray("timestamp") ?: throw ApiException("yahoo: no data")
+        val closes = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0).getJSONArray("close")
+        val pts = ArrayList<Pair<Long, Double>>()
+        for (i in 0 until minOf(ts.length(), closes.length())) {
+            if (!closes.isNull(i)) pts.add(Pair(ts.getLong(i), closes.getDouble(i)))
         }
+        if (pts.isEmpty()) throw ApiException("yahoo: empty")
+        val zone = java.time.ZoneId.of(meta.optString("exchangeTimezoneName").ifEmpty { "UTC" })
+        fun day(sec: Long) = java.time.Instant.ofEpochSecond(sec).atZone(zone).toLocalDate()
+        val last = pts[pts.size - 1]
+        var price = meta.optDouble("regularMarketPrice", 0.0)
+        if (price <= 0.0) price = last.second
+        val qTime = meta.optLong("regularMarketTime", last.first)
+        val qDay = day(qTime)
+        val prev = if (day(last.first).isBefore(qDay) || pts.size < 2) last.second else pts[pts.size - 2].second
+        if (price <= 0.0 || prev <= 0.0) throw ApiException("yahoo: bad price")
+        return Quote(price, prev, qDay.toString(), System.currentTimeMillis())
     }
 
+    fun search(q: String): List<SearchHit> {
+        val body = httpGet("https://query2.finance.yahoo.com/v1/finance/search?newsCount=0&listsCount=0&quotesCount=14&q=" + URLEncoder.encode(q, "UTF-8"))
+        val arr = JSONObject(body).optJSONArray("quotes") ?: return emptyList()
+        val out = ArrayList<SearchHit>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val sym = o.optString("symbol")
+            val qt = o.optString("quoteType")
+            if (qt != "EQUITY" && qt != "ETF") continue
+            val thai = Logic.isThai(sym)
+            if (!thai && o.optString("exchange") !in EXCH_US) continue
+            val name = o.optString("longname").ifEmpty { o.optString("shortname") }.ifEmpty { sym }
+            out.add(SearchHit(sym, name, (if (qt == "ETF") "ETF" else "Equity") + (if (thai) " · SET" else " · US")))
+        }
+        return out
+    }
+
+    /**
+     * Thai stocks: Yahoo only lists past dividends (ex-date + amount). Pay date is estimated as ex-date + 21 days,
+     * and next dividends are projected from the same period last year (flagged est = true).
+     */
+    fun thaiDividends(symbol: String): List<DivEvent> {
+        val body = httpGet("https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(symbol, "UTF-8") + "?range=2y&interval=1mo&events=div")
+        val res = JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+            ?: throw ApiException("yahoo: no result")
+        val divs = res.optJSONObject("events")?.optJSONObject("dividends") ?: return emptyList()
+        val zone = java.time.ZoneId.of("Asia/Bangkok")
+        val today = java.time.LocalDate.now()
+        val past = ArrayList<Pair<java.time.LocalDate, Double>>()
+        val it = divs.keys()
+        while (it.hasNext()) {
+            val o = divs.getJSONObject(it.next())
+            val amount = o.optDouble("amount", 0.0)
+            if (amount <= 0.0) continue
+            past.add(Pair(java.time.Instant.ofEpochSecond(o.getLong("date")).atZone(zone).toLocalDate(), amount))
+        }
+        past.sortBy { it.first }
+        val out = ArrayList<DivEvent>()
+        for ((ex, amt) in past) {
+            if (ex.isAfter(today.minusDays(200))) out.add(DivEvent(ex.toString(), ex.plusDays(21).toString(), amt, false))
+        }
+        val actual = past.map { it.first }
+        for ((ex, amt) in past) {
+            if (ex.isBefore(today.minusDays(395))) continue
+            val proj = ex.plusYears(1)
+            if (!proj.isAfter(today)) continue
+            if (actual.any { Math.abs(java.time.temporal.ChronoUnit.DAYS.between(it, proj)) <= 50 }) continue
+            out.add(DivEvent(proj.toString(), proj.plusDays(21).toString(), amt, true))
+        }
+        return out
+    }
+}
+
+/** Free no-key sources tried first, so the small Alpha Vantage quota is kept for US dividends. */
+object Market {
     private fun stooqQuote(symbol: String): Quote {
         val s = symbol.lowercase().replace('.', '-') + ".us"
         val body = httpGet("https://stooq.com/q/d/l/?s=$s&i=d")
@@ -134,13 +216,25 @@ object Market {
         return Quote(price, pc, day, System.currentTimeMillis())
     }
 
-    fun quote(symbol: String, key: String): Quote {
-        try {
-            return stooqQuote(symbol)
-        } catch (e: Exception) {
-            // fall back to Alpha Vantage
+    /** Yahoo first (near real-time, US + Thai), then Stooq (US end-of-day), then Alpha Vantage if allowed. */
+    fun quote(symbol: String, key: String, allowAv: Boolean = true): Quote {
+        try { return Yahoo.quote(symbol) } catch (e: Exception) { }
+        if (!Logic.isThai(symbol)) {
+            try { return stooqQuote(symbol) } catch (e: Exception) { }
+            if (allowAv) return AlphaVantage.quote(symbol, key)
         }
-        return AlphaVantage.quote(symbol, key)
+        throw ApiException("ดึงราคา $symbol ไม่ได้ในตอนนี้ ลองใหม่ภายหลัง")
+    }
+
+    fun dividends(symbol: String, key: String): List<DivEvent> =
+        if (Logic.isThai(symbol)) Yahoo.thaiDividends(symbol) else AlphaVantage.dividends(symbol, key)
+
+    fun search(q: String, key: String): List<SearchHit> {
+        try {
+            val r = Yahoo.search(q)
+            if (r.isNotEmpty()) return r
+        } catch (e: Exception) { }
+        return if (key.isBlank()) emptyList() else AlphaVantage.search(q, key)
     }
 
     fun fx(key: String): Double {
@@ -148,9 +242,7 @@ object Market {
             val j = JSONObject(httpGet("https://open.er-api.com/v6/latest/USD"))
             val r = j.optJSONObject("rates")?.optDouble("THB", 0.0) ?: 0.0
             if (r > 0.0) return r
-        } catch (e: Exception) {
-            // fall back to Alpha Vantage
-        }
+        } catch (e: Exception) { }
         return AlphaVantage.fxRate(key)
     }
 }
@@ -168,16 +260,22 @@ object Sync {
     /** Refreshes stale quotes and dividend calendars. Returns an error message, or null when everything succeeded. */
     suspend fun refresh(c: Context, quoteMaxAgeMs: Long): String? = withContext(Dispatchers.IO) {
         val s0 = Store.load(c)
-        if (s0.apiKey.isBlank()) return@withContext "ยังไม่ได้ใส่คีย์ API ในหน้าตั้งค่า"
         val now = System.currentTimeMillis()
         var err: String? = null
         try {
             for (h in s0.holdings) {
                 val q = s0.quotes[h.symbol]
-                if (q == null || (q.tradingDay < expectedTradingDay() && now - q.fetchedAt > quoteMaxAgeMs)) {
-                    val nq = Market.quote(h.symbol, s0.apiKey)
-                    Store.update(c) { it.copy(quotes = it.quotes + (h.symbol to nq)) }
-                    delay(1200)
+                if (q == null || now - q.fetchedAt > quoteMaxAgeMs) {
+                    val allowAv = q == null || q.tradingDay < expectedTradingDay()
+                    try {
+                        val nq = Market.quote(h.symbol, s0.apiKey, allowAv)
+                        Store.update(c) { it.copy(quotes = it.quotes + (h.symbol to nq)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ApiException) {
+                        err = e.message
+                    }
+                    delay(300)
                 }
             }
             if ((s0.fx <= 0.0 || now - s0.fxFetchedAt > DAY)) {
@@ -193,10 +291,17 @@ object Sync {
             }
             for (h in s0.holdings) {
                 val d = s0.divs[h.symbol]
-                if (d == null || now - d.fetchedAt > 7 * DAY) {
-                    val ev = AlphaVantage.dividends(h.symbol, s0.apiKey)
-                    Store.update(c) { it.copy(divs = it.divs + (h.symbol to DivCache(ev, now))) }
-                    delay(1200)
+                val ttl = if (Logic.isThai(h.symbol)) DAY else 7 * DAY
+                if (d == null || now - d.fetchedAt > ttl) {
+                    try {
+                        val ev = Market.dividends(h.symbol, s0.apiKey)
+                        Store.update(c) { it.copy(divs = it.divs + (h.symbol to DivCache(ev, now))) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ApiException) {
+                        err = e.message
+                    }
+                    delay(if (Logic.isThai(h.symbol)) 300 else 1200)
                 }
             }
         } catch (e: CancellationException) {
@@ -217,8 +322,7 @@ object Sync {
         try {
             val q = Market.quote(symbol, key)
             Store.update(c) { it.copy(quotes = it.quotes + (symbol to q)) }
-            delay(1200)
-            val ev = AlphaVantage.dividends(symbol, key)
+            val ev = Market.dividends(symbol, key)
             Store.update(c) { it.copy(divs = it.divs + (symbol to DivCache(ev, System.currentTimeMillis()))) }
         } catch (e: CancellationException) {
             throw e
@@ -234,7 +338,6 @@ object Sync {
 
     /** Fetches the USD to THB rate. Returns an error message or null. */
     suspend fun fetchFx(c: Context, key: String): String? = withContext(Dispatchers.IO) {
-        if (key.isBlank()) return@withContext "ยังไม่ได้ใส่คีย์ API ในหน้าตั้งค่า"
         var err: String? = null
         try {
             val r = Market.fx(key)

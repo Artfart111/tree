@@ -16,7 +16,7 @@ data class Holding(
 )
 
 data class Quote(val price: Double, val prevClose: Double, val tradingDay: String, val fetchedAt: Long)
-data class DivEvent(val exDate: String, val payDate: String, val amount: Double)
+data class DivEvent(val exDate: String, val payDate: String, val amount: Double, val est: Boolean = false)
 data class DivCache(val events: List<DivEvent>, val fetchedAt: Long)
 data class HistoryItem(val date: String, val symbol: String, val amount: Double, val mode: String)
 data class SearchHit(val symbol: String, val name: String, val type: String)
@@ -95,6 +95,7 @@ fun AppState.toJson(): JSONObject {
             ej.put("ex", e.exDate)
             ej.put("pay", e.payDate)
             ej.put("amt", e.amount)
+            ej.put("est", e.est)
             arr.put(ej)
         }
         j.put("events", arr)
@@ -157,7 +158,7 @@ fun appStateFromJson(o: JSONObject): AppState {
             j.optJSONArray("events")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val e = arr.getJSONObject(i)
-                    evs.add(DivEvent(e.optString("ex"), e.optString("pay"), e.optDouble("amt", 0.0)))
+                    evs.add(DivEvent(e.optString("ex"), e.optString("pay"), e.optDouble("amt", 0.0), e.optBoolean("est", false)))
                 }
             }
             dv[k] = DivCache(evs, j.optLong("fetchedAt", 0L))

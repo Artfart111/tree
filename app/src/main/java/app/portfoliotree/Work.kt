@@ -29,7 +29,7 @@ class PortfolioApp : Application() {
 /** Runs about every 6 hours: refreshes stale data, updates the widget, and notifies when new fruit is ripe. */
 class SyncWorker(private val ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        Sync.refresh(ctx, 5 * 3_600_000L)
+        Sync.refresh(ctx, 30 * 60_000L)
         val s = Store.update(ctx) { it }
         TreeWidget.update(ctx)
         val ripe = Logic.ripeCount(s)
