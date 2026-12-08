@@ -15,8 +15,8 @@ import java.util.Locale
 
 /** Home-screen widget: a looping flip of pre-drawn frames (sway, drifting clouds, a passing bird). */
 object TreeWidget {
-    private const val FRAMES = 8
-    private val IDS = intArrayOf(R.id.f0, R.id.f1, R.id.f2, R.id.f3, R.id.f4, R.id.f5, R.id.f6, R.id.f7)
+    private const val FRAMES = 10
+    private val IDS = intArrayOf(R.id.f0, R.id.f1, R.id.f2, R.id.f3, R.id.f4, R.id.f5, R.id.f6, R.id.f7, R.id.f8, R.id.f9)
 
     suspend fun update(ctx: Context) {
         val mgr = AppWidgetManager.getInstance(ctx)

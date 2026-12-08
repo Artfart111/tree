@@ -304,7 +304,7 @@ fun renderWidgetFrame(s: AppState, size: Int, k: Int, n: Int): Bitmap {
             val bx = w * (-0.1f + 1.2f * k / (n - 1f))
             val by = w * 0.34f + kotlin.math.sin(k * 0.9f) * w * 0.02f
             val ws = w * 0.035f
-            val flap = if (k % 2 == 0) -0.55f else 0.55f
+            val flap = 0.35f * kotlin.math.sin(ph * 2f)
             val dark = Color(0xFF2B3440)
             drawLine(dark, Offset(bx - ws, by - flap * ws), Offset(bx, by), w * 0.008f, StrokeCap.Round)
             drawLine(dark, Offset(bx + ws, by - flap * ws), Offset(bx, by), w * 0.008f, StrokeCap.Round)
