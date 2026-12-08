@@ -57,7 +57,7 @@ sealed interface Hit {
 }
 
 fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0f): Hit? {
-    val sc = minOf(w / 400f, h * (1f - lift) / 520f)
+    val sc = minOf(w / TREE_VIEW_W, h * (1f - lift) / 520f)
     val ox = (w - 400f * sc) / 2f
     val oy = h * (1f - lift) - 520f * sc
     val ts = Logic.treeScale(s)
@@ -98,7 +98,7 @@ fun hitTest(s: AppState, x: Float, y: Float, w: Float, h: Float, lift: Float = 0
     return bestBranch?.let { Hit.BranchHit(it) }
 }
 
-fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
+fun DrawScope.drawSky(m: Int, fast: Float, slow: Float, lift: Float = 0f) {
     val w = size.width
     val h = size.height
     val mood = MOODS[m]
@@ -109,8 +109,17 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
         val glow = 1f + 0.12f * kotlin.math.sin(slow * 60f)
         val r = (if (m == 2) 26f else 36f) * u * 1.15f
         val c = Offset(w * 0.82f, h * 0.14f)
+        drawCircle(Color(0x28FFD84D), r * 2.3f * glow, c)
         drawCircle(Color(0x40FFD84D), r * 1.6f * glow, c)
+        if (m <= 1) {
+            for (k in 0 until 14) {
+                rotate(slow * 360f + k * (360f / 14f), c) {
+                    drawLine(Color(0x66FFE27A), Offset(c.x, c.y - r * 1.35f), Offset(c.x, c.y - r * (if (k % 2 == 0) 1.95f else 1.7f)), r * 0.09f, StrokeCap.Round)
+                }
+            }
+        }
         drawCircle(Color(0xFFFFD84D), r, c)
+        drawCircle(Color(0xFFFFF0A8), r * 0.62f, Offset(c.x - r * 0.12f, c.y - r * 0.12f))
     }
     if (m == 0) {
         val cx = w * 0.3f
@@ -124,6 +133,8 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
             )
         }
     }
+
+    drawLandscape(m, lift)
 
     val nc = intArrayOf(1, 2, 3, 4, 4, 5, 6)[m]
     val shade = when (m) {
@@ -163,7 +174,7 @@ fun DrawScope.drawSky(m: Int, fast: Float, slow: Float) {
 fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float = 0f, lift: Float = 0f, t: Float = -1f) {
     val w = size.width
     val h = size.height
-    val sc = minOf(w / 400f, h * (1f - lift) / 520f)
+    val sc = minOf(w / TREE_VIEW_W, h * (1f - lift) / 520f)
     val ox = (w - 400f * sc) / 2f
     val oy = h * (1f - lift) - 520f * sc
     val ts = Logic.treeScale(s)
@@ -184,24 +195,39 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
         translate(ox, oy)
         scale(sc, sc, Offset.Zero)
     }) {
-        drawOval(Color(0x736F4E2F), Offset(50f, 496f), Size(300f, 24f))
+        drawOval(Color(0x30143014), Offset(60f, 498f), Size(280f, 22f))
         withTransform({
             scale(ts, ts, pivot)
             rotate(swayDeg, pivot)
         }) {
-            drawLine(Color(0xFF7A5230), Offset(200f, 505f), Offset(200f, 250f), strokeWidth = 28f, cap = StrokeCap.Round)
+            drawTrunk()
+            val hue0 = foliageHue(dd)
+            val aliveAll = (1f - dd * 1.6f).coerceIn(0f, 1f)
+            if (s.holdings.isNotEmpty()) {
+                val crown = listOf(
+                    Triple(200f, 238f, 30f), Triple(174f, 252f, 24f), Triple(226f, 252f, 24f),
+                    Triple(184f, 218f, 22f), Triple(216f, 218f, 22f), Triple(200f, 200f, 18f)
+                )
+                drawFoliage(crown.take(1 + Math.round((crown.size - 1) * aliveAll)), hue0)
+            }
 
             s.holdings.forEachIndexed { i, hd ->
                 val b = Geo.branch(i)
                 val share = (Logic.value(s, hd) / total).toFloat()
-                val path = Path().apply {
-                    moveTo(b[0], b[1])
-                    quadraticBezierTo(b[2], b[3], b[4], b[5])
+                drawTaperedBranch(b, maxOf(7f, 8f + share * 16f))
+                val br = Random(31 + i * 17)
+                val nb = 6 + Math.round(share * 8f)
+                val blobs = ArrayList<Triple<Float, Float, Float>>()
+                for (q in 0 until nb) {
+                    if (q.toFloat() / nb >= 1f - dd * 1.6f) continue
+                    val p = Geo.pt(b, (.42f + .58f * q / nb).coerceAtMost(1f))
+                    val rad = (11f + share * 16f) * (.8f + .4f * br.nextFloat())
+                    blobs.add(Triple(p.x + (br.nextFloat() - .5f) * 14f, p.y - 4f + (br.nextFloat() - .5f) * 12f, rad))
                 }
-                drawPath(path, Color(0xFF8A5E38), style = Stroke(width = maxOf(5f, 6f + share * 16f), cap = StrokeCap.Round))
+                drawFoliage(blobs, foliageHue(dd))
 
                 val r = Random(77 + i * 131)
-                val n = 12 + Math.round(share * 26f)
+                val n = 8 + Math.round(share * 14f)
                 for (j in 0 until n) {
                     val p = Geo.pt(b, .3f + .72f * r.nextFloat())
                     val x = p.x + (r.nextFloat() - .5f) * 56f
