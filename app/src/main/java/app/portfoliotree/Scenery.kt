@@ -116,12 +116,12 @@ fun DrawScope.drawLandscape(m: Int, lift: Float) {
 
 const val TREE_VIEW_W = 350f
 
-fun DrawScope.drawTrunk() {
+fun DrawScope.drawTrunk(topY: Float = 250f) {
     val trunk = Path().apply {
         moveTo(170f, 514f)
-        cubicTo(188f, 470f, 193f, 340f, 190f, 250f)
-        lineTo(210f, 250f)
-        cubicTo(207f, 340f, 212f, 470f, 230f, 514f)
+        cubicTo(188f, 470f, 193f, topY + 90f, 190f, topY)
+        lineTo(210f, topY)
+        cubicTo(207f, topY + 90f, 212f, 470f, 230f, 514f)
         close()
     }
     drawPath(trunk, Brush.horizontalGradient(listOf(Color(0xFF583519), Color(0xFF8E6038), Color(0xFF5A381B)), startX = 170f, endX = 230f))

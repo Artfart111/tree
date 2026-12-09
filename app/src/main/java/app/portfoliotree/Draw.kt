@@ -209,13 +209,17 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
             scale(ts, ts, pivot)
             rotate(swayDeg, pivot)
         }) {
-            drawTrunk()
+            val levels = maxOf(1, (hs.size + 1) / 2)
+            val topTip = 420f - (levels - 1) * 58f - 88f
+            val crownY = topTip - 10f
+            drawTrunk(crownY + 30f)
             val hue0 = foliageHue(dd)
             val aliveAll = (1f - dd * 1.6f).coerceIn(0f, 1f)
             if (hs.isNotEmpty()) {
                 val crown = listOf(
-                    Triple(200f, 238f, 30f), Triple(174f, 252f, 24f), Triple(226f, 252f, 24f),
-                    Triple(184f, 218f, 22f), Triple(216f, 218f, 22f), Triple(200f, 200f, 18f)
+                    Triple(200f, crownY, 34f), Triple(172f, crownY + 18f, 26f), Triple(228f, crownY + 18f, 26f),
+                    Triple(184f, crownY - 24f, 25f), Triple(216f, crownY - 24f, 25f), Triple(200f, crownY - 48f, 22f),
+                    Triple(160f, crownY - 2f, 20f), Triple(240f, crownY - 2f, 20f), Triple(200f, crownY - 66f, 15f)
                 )
                 drawFoliage(crown.take(1 + Math.round((crown.size - 1) * aliveAll)), hue0)
             }
@@ -278,6 +282,12 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                     drawCircle(Color(0x88FFFFFF), rad * .25f, Offset(pos.x - rad * .3f, pos.y - rad * .3f))
                 }
 
+            }
+            drawCritters(hs.size, if (t < 0f) -1f else t * 60f)
+
+            // labels last, so no foliage covers them
+            hs.forEachIndexed { i, hd ->
+                val b = Geo.branch(i)
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, outline)
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, fill)
                 val qq = s.quotes[hd.symbol]
@@ -292,7 +302,6 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                     drawContext.canvas.nativeCanvas.drawText(txt, b[4], b[5] - 21f, fill2)
                 }
             }
-            drawCritters(hs.size, if (t < 0f) -1f else t * 60f)
         }
     }
 
