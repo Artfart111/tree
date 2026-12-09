@@ -191,6 +191,14 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
     val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER; textSize = 15f; color = 0xFFFFFFFF.toInt(); isFakeBoldText = true
     }
+    val outline2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER; textSize = 11f; style = Paint.Style.STROKE
+        strokeWidth = 3f; color = 0xFF1B4D24.toInt(); isFakeBoldText = true
+    }
+    val fill2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER; textSize = 11f; isFakeBoldText = true
+    }
+    val nowMs = System.currentTimeMillis()
 
     withTransform({
         translate(ox, oy)
@@ -272,6 +280,17 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
 
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, outline)
                 drawContext.canvas.nativeCanvas.drawText(hd.symbol, b[4], b[5] - 34f, fill)
+                val qq = s.quotes[hd.symbol]
+                if (qq != null && qq.price > 0.0) {
+                    val ch = if (qq.prevClose > 0.0) (qq.price - qq.prevClose) / qq.prevClose * 100.0 else 0.0
+                    val cur = if (Logic.isThai(hd.symbol)) "฿" else "$"
+                    val arrow = if (ch > 0.005) "▲" else if (ch < -0.005) "▼" else ""
+                    val stale = if (nowMs - qq.fetchedAt > 86_400_000L) " (เก่า)" else ""
+                    val txt = cur + String.format(java.util.Locale.US, "%.2f", qq.price) + " " + arrow + String.format(java.util.Locale.US, "%.1f%%", Math.abs(ch)) + stale
+                    fill2.color = if (ch > 0.005) 0xFFB8F5C0.toInt() else if (ch < -0.005) 0xFFFFC4C4.toInt() else 0xFFFFFFFF.toInt()
+                    drawContext.canvas.nativeCanvas.drawText(txt, b[4], b[5] - 21f, outline2)
+                    drawContext.canvas.nativeCanvas.drawText(txt, b[4], b[5] - 21f, fill2)
+                }
             }
             drawCritters(hs.size, if (t < 0f) -1f else t * 60f)
         }

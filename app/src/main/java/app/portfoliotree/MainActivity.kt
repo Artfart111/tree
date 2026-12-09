@@ -513,7 +513,8 @@ fun TopCard(vm: PTViewModel) {
                 )
             }
             Text(
-                "เงินสดที่เก็บแล้ว ${usd(s.cash)}" + (if (tradingDay != null) " · ราคาล่าสุดวันที่ ${thDate(tradingDay)}" else ""),
+                "เงินสดที่เก็บแล้ว ${usd(s.cash)}" + (if (tradingDay != null) " · ราคาล่าสุดวันที่ ${thDate(tradingDay)}" else "") +
+                    (s.quotes.values.maxOfOrNull { it.fetchedAt }?.let { " · ดึงข้อมูล " + java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withSecond(0).withNano(0).toString() } ?: ""),
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (ripe > 0) Text("🍊 ผลสุกพร้อมเก็บ $ripe ลูก แตะผลสีส้มบนต้นไม้", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFC2410C))
@@ -706,6 +707,11 @@ fun BranchSheet(vm: PTViewModel, sym: String) {
     Line("มูลค่าที่ถือ", usd(Logic.value(s, h)))
     Line("จำนวนหน่วย", String.format(Locale.US, "%.4f", h.units))
     Line("ราคาล่าสุด", if (q != null) (if (Logic.isThai(sym)) String.format(Locale.US, "฿%.2f", q.price) else usd(q.price)) + " (" + thDate(q.tradingDay) + ")" else "ยังไม่มี")
+    if (q != null) {
+        val mins = (System.currentTimeMillis() - q.fetchedAt) / 60_000L
+        Line("ดึงข้อมูลล่าสุด", java.time.Instant.ofEpochMilli(q.fetchedAt).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withSecond(0).withNano(0).toString() +
+            (if (mins < 60) " ($mins นาทีที่แล้ว)" else if (mins < 1440) " (${mins / 60} ชม. ที่แล้ว)" else " (${mins / 1440} วันที่แล้ว)"))
+    }
     Line("สัดส่วนในพอร์ต", String.format(Locale.US, "%.1f%%", Logic.value(s, h) / total * 100))
     val dc = s.divs[sym]
     Spacer(Modifier.height(8.dp))
