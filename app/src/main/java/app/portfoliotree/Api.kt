@@ -24,6 +24,13 @@ object AlphaVantage {
 
     /** After the daily quota error, skip Alpha Vantage calls until this time (epoch ms). */
     @Volatile var blockedUntil = 0L
+    private var prefs: android.content.SharedPreferences? = null
+
+    /** Restores the quota block across app restarts so a restart does not waste a request. */
+    fun init(c: Context) {
+        prefs = c.applicationContext.getSharedPreferences("av", Context.MODE_PRIVATE)
+        blockedUntil = prefs?.getLong("blockedUntil", 0L) ?: 0L
+    }
 
     fun blocked(): Boolean = System.currentTimeMillis() < blockedUntil
 
@@ -50,6 +57,7 @@ object AlphaVantage {
                 val m = j.optString("Information").ifEmpty { j.optString("Note") }
                 if (m.contains("invalid", ignoreCase = true)) throw ApiException("คีย์ API ไม่ถูกต้อง: " + m.take(120))
                 blockedUntil = nextQuotaReset()
+                prefs?.edit()?.putLong("blockedUntil", blockedUntil)?.apply()
                 throw QuotaException(QUOTA_MSG)
             }
             if (j.has("Error Message")) throw ApiException("ไม่พบสินทรัพย์นี้")
@@ -168,7 +176,9 @@ object Yahoo {
      * Thai stocks: Yahoo only lists past dividends (ex-date + amount). Pay date is estimated as ex-date + 21 days,
      * and next dividends are projected from the same period last year (flagged est = true).
      */
-    fun thaiDividends(symbol: String): List<DivEvent> {
+    fun thaiDividends(symbol: String): List<DivEvent> = dividendsFromHistory(symbol, 21)
+
+    fun dividendsFromHistory(symbol: String, payLagDays: Long): List<DivEvent> {
         val body = httpGet("https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(symbol, "UTF-8") + "?range=2y&interval=1mo&events=div")
         val res = JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
             ?: throw ApiException("yahoo: no result")
@@ -186,7 +196,7 @@ object Yahoo {
         past.sortBy { it.first }
         val out = ArrayList<DivEvent>()
         for ((ex, amt) in past) {
-            if (ex.isAfter(today.minusDays(200))) out.add(DivEvent(ex.toString(), ex.plusDays(21).toString(), amt, false))
+            if (ex.isAfter(today.minusDays(200))) out.add(DivEvent(ex.toString(), ex.plusDays(payLagDays).toString(), amt, false))
         }
         val actual = past.map { it.first }
         for ((ex, amt) in past) {
@@ -194,7 +204,7 @@ object Yahoo {
             val proj = ex.plusYears(1)
             if (!proj.isAfter(today)) continue
             if (actual.any { Math.abs(java.time.temporal.ChronoUnit.DAYS.between(it, proj)) <= 50 }) continue
-            out.add(DivEvent(proj.toString(), proj.plusDays(21).toString(), amt, true))
+            out.add(DivEvent(proj.toString(), proj.plusDays(payLagDays).toString(), amt, true))
         }
         return out
     }
@@ -226,8 +236,14 @@ object Market {
         throw ApiException("ดึงราคา $symbol ไม่ได้ในตอนนี้ ลองใหม่ภายหลัง")
     }
 
-    fun dividends(symbol: String, key: String): List<DivEvent> =
-        if (Logic.isThai(symbol)) Yahoo.thaiDividends(symbol) else AlphaVantage.dividends(symbol, key)
+    /** US: Alpha Vantage (real pay dates) when its quota allows, otherwise an estimate from Yahoo's dividend history. */
+    fun dividends(symbol: String, key: String): List<DivEvent> {
+        if (Logic.isThai(symbol)) return Yahoo.thaiDividends(symbol)
+        if (key.isNotBlank() && !AlphaVantage.blocked()) {
+            try { return AlphaVantage.dividends(symbol, key) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        }
+        return Yahoo.dividendsFromHistory(symbol, 14)
+    }
 
     fun search(q: String, key: String): List<SearchHit> {
         try {
@@ -291,13 +307,15 @@ object Sync {
             }
             for (h in s0.holdings) {
                 val d = s0.divs[h.symbol]
-                val ttl = if (Logic.isThai(h.symbol)) DAY else 7 * DAY
+                val ttl = if (Logic.isThai(h.symbol) || (d != null && d.events.any { it.est })) DAY else 7 * DAY
                 if (d == null || now - d.fetchedAt > ttl) {
                     try {
                         val ev = Market.dividends(h.symbol, s0.apiKey)
                         Store.update(c) { it.copy(divs = it.divs + (h.symbol to DivCache(ev, now))) }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: QuotaException) {
+                        // quota is only a hint; estimated dividends are used instead
                     } catch (e: ApiException) {
                         err = e.message
                     }

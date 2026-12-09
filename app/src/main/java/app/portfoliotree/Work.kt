@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 class PortfolioApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        AlphaVantage.init(this)
         val req = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, req)
     }
