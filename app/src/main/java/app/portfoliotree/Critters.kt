@@ -11,25 +11,74 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.sin
+import kotlin.random.Random
 
 private val BIRD_COLORS = listOf(Color(0xFF3B82C4), Color(0xFFD64545), Color(0xFFE8B832), Color(0xFF6A5ACD))
 
 private fun ease(u: Float): Float { val v = 1f - u.coerceIn(0f, 1f); return 1f - v * v * v }
 
-/** Birds land on branches and a squirrel climbs around. Drawn in tree space. tSec loops every 60 s. */
-fun DrawScope.drawCritters(n: Int, tSec: Float) {
-    if (n == 0 || tSec < 0f) return
-    bird(n, tSec, 20f, 0f, 3)
-    bird(n, tSec, 30f, 12f, 11)
-    squirrel(n, tSec)
+private val BIRDS_BY_MOOD = intArrayOf(3, 2, 2, 1, 0, 0, 0)
+private val LEAF_ACTIVITY = floatArrayOf(0.10f, 0.14f, 0.22f, 0.38f, 0.55f, 0.85f, 1f)
+private val LEAF_WIND = floatArrayOf(0f, 0f, 6f, 12f, 25f, 95f, 140f)
+
+/** Branch choice for animals: the better a branch did today, the likelier it is picked; clear losers are avoided. */
+private fun pickBranch(pcts: FloatArray, cycle: Int, seed: Int): Int {
+    val n = pcts.size
+    var cands = (0 until n).filter { pcts[it] >= -1.5f }
+    if (cands.isEmpty()) cands = (0 until n).toList()
+    val top = cands.sortedByDescending { pcts[it] }.take(maxOf(1, (cands.size + 1) / 2))
+    return top[(cycle * 5 + seed) % top.size]
 }
 
-private fun DrawScope.bird(n: Int, tSec: Float, period: Float, offset: Float, seed: Int) {
+/**
+ * The wildlife follows the market:
+ *  - birds: many on bright days, fewer when cloudy, none in rain, wind or storm; they perch on branches that are doing well
+ *  - squirrel: only on calm days; heads for a branch with a ripe dividend fruit, otherwise a branch that is up
+ *  - falling leaves: more the worse the mood, taken mostly from branches that are down, blown sideways by wind
+ * Drawn in tree space; tSec loops every 60 s.
+ */
+fun DrawScope.drawCritters(n: Int, tSec: Float, m: Int, pcts: FloatArray, ripe: IntArray, hue: Float) {
+    if (n == 0 || tSec < 0f || pcts.size != n) return
+    val birds = BIRDS_BY_MOOD[m]
+    val gate = if (m == 3) 2 else 1
+    if (birds >= 1) bird(n, tSec, 20f, 0f, 3, gate, pcts)
+    if (birds >= 2) bird(n, tSec, 30f, 12f, 11, gate, pcts)
+    if (birds >= 3) bird(n, tSec, 15f, 5f, 7, gate, pcts)
+    if (m <= 3) squirrel(n, tSec, if (m == 3) 2 else 1, pcts, ripe)
+    fallingLeaves(n, tSec, m, pcts, hue)
+}
+
+private fun DrawScope.fallingLeaves(n: Int, tSec: Float, m: Int, pcts: FloatArray, hue: Float) {
+    val act = LEAF_ACTIVITY[m]
+    val wind = LEAF_WIND[m]
+    val periods = floatArrayOf(4f, 5f, 6f, 10f, 12f)
+    val order = (0 until n).sortedBy { pcts[it] }
+    val pool = order.take(maxOf(1, (n + 1) / 2))
+    for (i in 0 until 16) {
+        val p = periods[i % 5]
+        val u = (tSec + i * 1.7f) % 60f
+        val cyc = (u / p).toInt()
+        val local = (u % p) / p
+        val r = Random(i * 7919 + cyc * 104729 + 13)
+        if (r.nextFloat() > act) continue
+        val b = Geo.branch(pool[r.nextInt(pool.size)])
+        val p0 = Geo.pt(b, 0.5f + 0.5f * r.nextFloat())
+        val phase = r.nextFloat() * 6.28f
+        val x = p0.x + sin(local * 7f + phase) * (10f + wind * 0.1f) + wind * local * local
+        val y = p0.y + local * (505f - p0.y) * 0.95f
+        val a = (minOf(local / 0.08f, (1f - local) / 0.15f)).coerceIn(0f, 1f)
+        val spin = local * 360f * (if (r.nextBoolean()) 1f else -1f) * (1f + wind / 60f)
+        val col = Color.hsl((hue - 10f - 30f * r.nextFloat()).coerceIn(30f, 130f), .55f, .38f + .1f * r.nextFloat()).copy(alpha = a)
+        rotate(spin, Offset(x, y)) { drawOval(col, Offset(x - 5f, y - 2.8f), Size(10f, 5.6f)) }
+    }
+}
+
+private fun DrawScope.bird(n: Int, tSec: Float, period: Float, offset: Float, seed: Int, gate: Int, pcts: FloatArray) {
     val u = (tSec + offset) % 60f
     val cycle = (u / period).toInt()
     val t = u % period
-    if (t > 14f) return
-    val idx = (cycle * 5 + seed) % n
+    if (t > 14f || cycle % gate != 0) return
+    val idx = pickBranch(pcts, cycle, seed)
     val b = Geo.branch(idx)
     val side = if (idx % 2 == 1) 1f else -1f
     val perch = Geo.pt(b, 0.86f).let { Offset(it.x, it.y - 7f) }
@@ -89,13 +138,14 @@ private fun quadD(b: FloatArray, t: Float): Offset {
     )
 }
 
-private fun DrawScope.squirrel(n: Int, tSec: Float) {
+private fun DrawScope.squirrel(n: Int, tSec: Float, gate: Int, pcts: FloatArray, ripe: IntArray) {
     val period = 30f
     val u = tSec % 60f
     val cycle = (u / period).toInt()
     val t = u % period
-    if (t > 18f) return
-    val b = Geo.branch((cycle * 3 + 1) % n)
+    if (t > 18f || cycle % gate != 0) return
+    val target = if (ripe.isNotEmpty()) ripe[cycle % ripe.size] else pickBranch(pcts, cycle, 1)
+    val b = Geo.branch(target)
     val baseY = 498f
     val junction = b[1]
     var pos: Offset

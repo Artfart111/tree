@@ -173,10 +173,10 @@ fun DrawScope.drawTaperedBranch(b: FloatArray, w0: Float) {
 }
 
 /** Soft rounded foliage: dark base, lighter middle, highlight. blobs are (x, y, radius). */
-fun DrawScope.drawFoliage(blobs: List<Triple<Float, Float, Float>>, hue: Float) {
-    blobs.forEach { (x, y, r) -> drawCircle(Color.hsl(hue, .52f, .26f), r, Offset(x, y)) }
-    blobs.forEach { (x, y, r) -> drawCircle(Color.hsl(hue, .55f, .36f), r * .8f, Offset(x - r * .12f, y - r * .2f)) }
-    blobs.forEach { (x, y, r) -> drawCircle(Color.hsl(hue, .6f, .48f).copy(alpha = .8f), r * .42f, Offset(x - r * .3f, y - r * .4f)) }
+fun DrawScope.drawFoliage(blobs: List<Triple<Float, Float, Float>>, hue: Float, dl: Float = 0f) {
+    blobs.forEach { (x, y, r) -> drawCircle(Color.hsl(hue, .52f, (.26f + dl).coerceIn(0f, 1f)), r, Offset(x, y)) }
+    blobs.forEach { (x, y, r) -> drawCircle(Color.hsl(hue, .55f, (.36f + dl).coerceIn(0f, 1f)), r * .8f, Offset(x - r * .12f, y - r * .2f)) }
+    blobs.forEach { (x, y, r) -> drawCircle(Color.hsl(hue, .6f, (.48f + dl).coerceIn(0f, 1f)).copy(alpha = .8f), r * .42f, Offset(x - r * .3f, y - r * .4f)) }
 }
 
 fun foliageHue(dd: Float): Float = (125f - dd * 340f).coerceIn(38f, 128f)

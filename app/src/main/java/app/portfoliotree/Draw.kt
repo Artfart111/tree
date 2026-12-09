@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.random.Random
 
 /** The tree lives in a virtual 400 x 520 space; Geo describes where branches and fruit sit in it. */
@@ -224,9 +225,19 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                 drawFoliage(crown.take(1 + Math.round((crown.size - 1) * aliveAll)), hue0)
             }
 
+            val mood = Logic.mood(Logic.dayChange(s).second)
+            val pcts = FloatArray(hs.size) { idx ->
+                val q = s.quotes[hs[idx].symbol]
+                if (q != null && q.prevClose > 0.0) ((q.price - q.prevClose) / q.prevClose * 100.0).toFloat() else 0f
+            }
+            val tsec = if (t < 0f) -1f else t * 60f
             hs.forEachIndexed { i, hd ->
                 val b = Geo.branch(i)
                 val share = (Logic.value(s, hd) / total).toFloat()
+                val bp = pcts[i]
+                // a branch lifts a little when its asset is up today and droops when it is down
+                val droop = -bp.coerceIn(-3f, 3f) * 0.8f * (if (i % 2 == 1) 1f else -1f)
+                withTransform({ rotate(droop, Offset(b[0], b[1])) }) {
                 drawTaperedBranch(b, maxOf(7f, 8f + share * 16f))
                 val br = Random(31 + i * 17)
                 val nb = 6 + Math.round(share * 8f)
@@ -237,7 +248,19 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                     val rad = (11f + share * 16f) * (.8f + .4f * br.nextFloat())
                     blobs.add(Triple(p.x + (br.nextFloat() - .5f) * 14f, p.y - 4f + (br.nextFloat() - .5f) * 12f, rad))
                 }
-                drawFoliage(blobs, foliageHue(dd))
+                drawFoliage(blobs, foliageHue(dd), bp.coerceIn(-3f, 3f) / 3f * 0.05f)
+                if (tsec >= 0f && bp > 0.8f) {
+                    for (k in 0 until 2) {
+                        val sp = Geo.pt(b, 0.78f + 0.18f * k)
+                        val tw = 0.5f + 0.5f * sin(tsec * 3.2f + k * 2.1f + i)
+                        val r = (3f + minOf(bp, 4f)) * tw
+                        val c = Color(0xFFFFF3A0).copy(alpha = 0.35f + 0.6f * tw)
+                        val px = sp.x + (if (k == 0) -14f else 12f)
+                        val py = sp.y - 22f - 8f * k
+                        drawLine(c, Offset(px - r, py), Offset(px + r, py), 1.6f)
+                        drawLine(c, Offset(px, py - r), Offset(px, py + r), 1.6f)
+                    }
+                }
 
                 val r = Random(77 + i * 131)
                 val n = 8 + Math.round(share * 14f)
@@ -281,9 +304,10 @@ fun DrawScope.drawTree(s: AppState, pulse: Float, swayDeg: Float, water: Float =
                     drawCircle(col, rad, pos)
                     drawCircle(Color(0x88FFFFFF), rad * .25f, Offset(pos.x - rad * .3f, pos.y - rad * .3f))
                 }
-
+                }
             }
-            drawCritters(hs.size, if (t < 0f) -1f else t * 60f)
+            val ripeIdx = hs.indices.filter { ix -> Logic.fruits(s, hs[ix]).any { it.ripe } }.toIntArray()
+            drawCritters(hs.size, tsec, mood, pcts, ripeIdx, hue0)
 
             // labels last, so no foliage covers them
             hs.forEachIndexed { i, hd ->
