@@ -1,0 +1,690 @@
+package app.portfoliotree
+
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+// ---------------------------------------------------------------- data
+
+data class SectorEtf(val sym: String, val alt: String, val sector: String, val other: Boolean = false)
+
+val FUND_SECTORS = listOf(
+    SectorEtf("XLK", "VGT", "เทคโนโลยี"),
+    SectorEtf("XLC", "VOX", "สื่อสาร"),
+    SectorEtf("XLY", "VCR", "สินค้าฟุ่มเฟือย"),
+    SectorEtf("XLP", "VDC", "สินค้าจำเป็น"),
+    SectorEtf("XLE", "VDE", "พลังงาน"),
+    SectorEtf("XLF", "VFH", "การเงิน"),
+    SectorEtf("XLV", "VHT", "สุขภาพ"),
+    SectorEtf("XLI", "VIS", "อุตสาหกรรม"),
+    SectorEtf("XLB", "VAW", "วัสดุ"),
+    SectorEtf("XLRE", "VNQ", "อสังหาริมทรัพย์"),
+    SectorEtf("XLU", "VPU", "สาธารณูปโภค")
+)
+
+/** Assets outside the 11 sectors: no stock holdings, so they are ranked by EMA200 only. */
+val FUND_OTHERS = listOf(
+    SectorEtf("IBIT", "BTC-USD", "บิตคอยน์", true),
+    SectorEtf("GLD", "IAU", "ทองคำ", true),
+    SectorEtf("TLT", "IEF", "พันธบัตรรัฐบาลสหรัฐฯ ระยะยาว", true),
+    SectorEtf("BND", "AGG", "พันธบัตรรวมสหรัฐฯ", true)
+)
+
+val FUND_ALL = FUND_SECTORS + FUND_OTHERS
+
+data class StockRow(
+    val sym: String, val name: String, val weight: Double,
+    val price: Double?, val target: Double?, val upside: Double?,
+    val emaDist: Double?, val pe: Double?, val roe: Double?, val score: Double?
+)
+
+data class EtfRow(
+    val sym: String, val alt: String, val sector: String,
+    val price: Double?, val ema: Double?, val emaDist: Double?, val upside: Double?,
+    val pe: Double?, val roe: Double?, val yld: Double?, val expense: Double?,
+    val score: Double?, val holdings: List<StockRow>, val err: String?,
+    val other: Boolean = false
+)
+
+data class FundScan(val rows: List<EtfRow>, val at: Long)
+
+private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
+private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
+private fun JSONObject.sN(k: String): String? = if (!has(k) || isNull(k)) null else optString(k)
+
+object FundStore {
+    private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("funds", Context.MODE_PRIVATE)
+
+    fun load(c: Context): FundScan? = try {
+        val raw = prefs(c).getString("scan", null)
+        if (raw == null) null else {
+            val o = JSONObject(raw)
+            val arr = o.getJSONArray("rows")
+            val rows = (0 until arr.length()).map { i ->
+                val r = arr.getJSONObject(i)
+                val ha = r.optJSONArray("holdings") ?: JSONArray()
+                val hs = (0 until ha.length()).map { j ->
+                    val h = ha.getJSONObject(j)
+                    StockRow(
+                        h.optString("sym"), h.optString("name"), h.optDouble("weight", 0.0),
+                        h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score")
+                    )
+                }
+                EtfRow(
+                    r.optString("sym"), r.optString("alt"), r.optString("sector"),
+                    r.dN("price"), r.dN("ema"), r.dN("emaDist"), r.dN("upside"),
+                    r.dN("pe"), r.dN("roe"), r.dN("yld"), r.dN("expense"), r.dN("score"), hs, r.sN("err"),
+                    r.optBoolean("other", false)
+                )
+            }
+            FundScan(rows, o.optLong("at", 0L))
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    fun save(c: Context, s: FundScan) {
+        val arr = JSONArray()
+        s.rows.forEach { r ->
+            val o = JSONObject()
+            o.put("sym", r.sym); o.put("alt", r.alt); o.put("sector", r.sector)
+            o.putN("price", r.price); o.putN("ema", r.ema); o.putN("emaDist", r.emaDist); o.putN("upside", r.upside)
+            o.putN("pe", r.pe); o.putN("roe", r.roe); o.putN("yld", r.yld); o.putN("expense", r.expense)
+            o.putN("score", r.score); o.putN("err", r.err); o.put("other", r.other)
+            val ha = JSONArray()
+            r.holdings.forEach { h ->
+                val j = JSONObject()
+                j.put("sym", h.sym); j.put("name", h.name); j.put("weight", h.weight)
+                j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
+                j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
+                ha.put(j)
+            }
+            o.put("holdings", ha)
+            arr.put(o)
+        }
+        val root = JSONObject()
+        root.put("rows", arr)
+        root.put("at", s.at)
+        prefs(c).edit().putString("scan", root.toString()).apply()
+    }
+}
+
+// ---------------------------------------------------------------- Yahoo Finance (free, no key)
+
+object YF {
+    private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    @Volatile private var cookie = ""
+    @Volatile private var crumb = ""
+
+    private fun open(u: String): HttpURLConnection {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 12000
+        c.readTimeout = 15000
+        c.instanceFollowRedirects = false
+        c.setRequestProperty("User-Agent", UA)
+        if (cookie.isNotEmpty()) c.setRequestProperty("Cookie", cookie)
+        return c
+    }
+
+    private fun fetch(u: String): Pair<Int, String> {
+        val c = open(u)
+        try {
+            val code = c.responseCode
+            val st = if (code in 200..299) c.inputStream else c.errorStream
+            val body = st?.bufferedReader()?.use { it.readText() } ?: ""
+            return Pair(code, body)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Yahoo's quoteSummary needs a session cookie plus a matching "crumb" token. */
+    @Synchronized
+    private fun ensureCrumb() {
+        if (crumb.isNotEmpty()) return
+        val c = open("https://fc.yahoo.com")
+        try {
+            c.responseCode
+            val set = c.headerFields.entries
+                .filter { it.key != null && it.key.equals("Set-Cookie", ignoreCase = true) }
+                .flatMap { it.value }
+            cookie = set.joinToString("; ") { it.substringBefore(';') }
+        } catch (e: Exception) {
+            // the cookie request often returns an error page; only the header matters
+        } finally {
+            c.disconnect()
+        }
+        val (code, body) = fetch("https://query1.finance.yahoo.com/v1/test/getcrumb")
+        if (code !in 200..299 || body.isBlank() || body.contains("<")) throw ApiException("yahoo: no crumb ($code)")
+        crumb = body.trim()
+    }
+
+    fun summary(sym: String, modules: String): JSONObject {
+        ensureCrumb()
+        fun url() = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/" + URLEncoder.encode(sym, "UTF-8") +
+            "?modules=" + modules + "&crumb=" + URLEncoder.encode(crumb, "UTF-8")
+        var r = fetch(url())
+        if (r.first == 401 || r.first == 403) {
+            synchronized(this) { crumb = ""; cookie = "" }
+            ensureCrumb()
+            r = fetch(url())
+        }
+        if (r.first !in 200..299) throw ApiException("yahoo: summary ${r.first}")
+        return JSONObject(r.second).optJSONObject("quoteSummary")?.optJSONArray("result")?.optJSONObject(0)
+            ?: throw ApiException("yahoo: no summary")
+    }
+
+    /** Daily closes for about two years, oldest first. */
+    fun closes(sym: String): List<Double> {
+        val (code, body) = fetch("https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(sym, "UTF-8") + "?range=2y&interval=1d")
+        if (code !in 200..299) throw ApiException("yahoo: chart $code")
+        val res = JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+            ?: throw ApiException("yahoo: no chart")
+        val cl = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0).getJSONArray("close")
+        val out = ArrayList<Double>()
+        for (i in 0 until cl.length()) if (!cl.isNull(i)) out.add(cl.getDouble(i))
+        val live = res.optJSONObject("meta")?.optDouble("regularMarketPrice", 0.0) ?: 0.0
+        if (live > 0.0 && out.isNotEmpty()) out[out.size - 1] = live
+        if (out.isEmpty()) throw ApiException("yahoo: empty chart")
+        return out
+    }
+}
+
+private fun JSONObject?.raw(k: String): Double? {
+    val o = this?.optJSONObject(k) ?: return null
+    if (!o.has("raw") || o.isNull("raw")) return null
+    return o.optDouble("raw").takeIf { !it.isNaN() && !it.isInfinite() }
+}
+
+// ---------------------------------------------------------------- scoring
+
+object FundScore {
+    const val W_VALUE = 0.7
+    const val W_EMA = 0.3
+
+    /** 200-day exponential moving average, seeded with the simple average of the first 200 closes. */
+    fun ema200(c: List<Double>): Double? {
+        if (c.size < 200) return null
+        var e = c.subList(0, 200).average()
+        val k = 2.0 / 201.0
+        for (i in 200 until c.size) e = c[i] * k + e * (1 - k)
+        return e
+    }
+
+    private fun clamp01(x: Double) = x.coerceIn(0.0, 1.0)
+
+    /** Upside to the analysts' mean target: −10% or worse = 0, +30% or more = 100. */
+    fun valueScore(upside: Double?): Double? = upside?.let { clamp01((it * 100 + 10) / 40) * 100 }
+
+    /** Distance from EMA200: 10% or more above = 0, 15% or more below = 100. */
+    fun emaScore(dist: Double?): Double? = dist?.let { clamp01((10 - it * 100) / 25) * 100 }
+
+    fun total(upside: Double?, dist: Double?): Double? {
+        val v = valueScore(upside)
+        val e = emaScore(dist)
+        return when {
+            v != null && e != null -> v * W_VALUE + e * W_EMA
+            v != null -> v
+            e != null -> e
+            else -> null
+        }
+    }
+}
+
+// ---------------------------------------------------------------- scanner
+
+object FundScanner {
+    private const val PAUSE = 150L
+
+    private suspend fun stock(sym: String, name: String, weight: Double): StockRow {
+        var price: Double? = null
+        var dist: Double? = null
+        try {
+            val cl = YF.closes(sym)
+            price = cl.last()
+            val e = FundScore.ema200(cl)
+            if (e != null && e > 0) dist = price / e - 1
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        delay(PAUSE)
+        var target: Double? = null
+        var pe: Double? = null
+        var roe: Double? = null
+        try {
+            val s = YF.summary(sym, "financialData,summaryDetail")
+            val fd = s.optJSONObject("financialData")
+            val sd = s.optJSONObject("summaryDetail")
+            target = fd.raw("targetMeanPrice")?.takeIf { it > 0 }
+            if (price == null) price = fd.raw("currentPrice")
+            pe = sd.raw("trailingPE") ?: sd.raw("forwardPE")
+            roe = fd.raw("returnOnEquity")
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        delay(PAUSE)
+        val up = if (target != null && price != null && price > 0) target / price - 1 else null
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, FundScore.total(up, dist))
+    }
+
+    private fun weighted(hs: List<StockRow>, f: (StockRow) -> Double?): Double? {
+        var sw = 0.0
+        var sv = 0.0
+        for (h in hs) {
+            val v = f(h) ?: continue
+            val w = if (h.weight > 0) h.weight else 1.0
+            sw += w; sv += w * v
+        }
+        return if (sw > 0) sv / sw else null
+    }
+
+    private suspend fun etf(s: SectorEtf): EtfRow {
+        val cl = YF.closes(s.sym)
+        val price = cl.last()
+        val ema = FundScore.ema200(cl)
+        val dist = if (ema != null && ema > 0) price / ema - 1 else null
+        delay(PAUSE)
+        var yld: Double? = null
+        var expense: Double? = null
+        val holdings = ArrayList<StockRow>()
+        try {
+            val sum = YF.summary(s.sym, if (s.other) "summaryDetail,fundProfile" else "topHoldings,summaryDetail,fundProfile")
+            yld = sum.optJSONObject("summaryDetail").raw("yield")
+            expense = sum.optJSONObject("fundProfile")?.optJSONObject("feesExpensesInvestment").raw("annualReportExpenseRatio")
+            val arr = sum.optJSONObject("topHoldings")?.optJSONArray("holdings")
+            if (arr != null) {
+                delay(PAUSE)
+                for (i in 0 until minOf(10, arr.length())) {
+                    val h = arr.getJSONObject(i)
+                    val sym = h.optString("symbol")
+                    if (sym.isBlank()) continue
+                    holdings.add(stock(sym, h.optString("holdingName").ifBlank { sym }, h.raw("holdingPercent") ?: 0.0))
+                }
+            }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        val up = weighted(holdings) { it.upside }
+        val sorted = holdings.sortedByDescending { it.score ?: -1.0 }
+        return EtfRow(
+            s.sym, s.alt, s.sector, price, ema, dist, up,
+            weighted(holdings) { it.pe }, weighted(holdings) { it.roe }, yld, expense,
+            FundScore.total(up, dist), sorted,
+            if (holdings.isEmpty() && !s.other) "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" else null,
+            s.other
+        )
+    }
+
+    @Volatile var running = false
+        private set
+
+    /** Scans all 11 sector ETFs. Returns an error message, or null when everything succeeded. */
+    suspend fun scan(c: Context, progress: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
+        if (running) return@withContext "กำลังดึงข้อมูลอยู่แล้ว"
+        running = true
+        try {
+            val out = ArrayList<EtfRow>()
+            var fails = 0
+            for ((i, s) in FUND_ALL.withIndex()) {
+                progress("กำลังดึง ${s.sym} ${s.sector} (${i + 1}/${FUND_ALL.size})")
+                try {
+                    out.add(etf(s))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    fails++
+                    out.add(EtfRow(s.sym, s.alt, s.sector, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", s.other))
+                }
+            }
+            if (fails == FUND_ALL.size) return@withContext "เชื่อมต่อ Yahoo Finance ไม่ได้ ลองใหม่เมื่อมีอินเทอร์เน็ต"
+            FundStore.save(c, FundScan(out.sortedByDescending { it.score ?: -1.0 }, System.currentTimeMillis()))
+            if (fails > 0) "บางกองดึงไม่สำเร็จ ($fails กอง)" else null
+        } finally {
+            running = false
+        }
+    }
+
+    fun schedule(c: Context) {
+        val req = PeriodicWorkRequestBuilder<FundWorker>(12, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(c).enqueueUniquePeriodicWork("funds", ExistingPeriodicWorkPolicy.KEEP, req)
+    }
+}
+
+/** Refreshes the ETF ranking in the background about every 12 hours. */
+class FundWorker(private val ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        FundScanner.scan(ctx)
+        return Result.success()
+    }
+}
+
+// ---------------------------------------------------------------- screen
+
+private val F_BG = Color(0xFFF4F5F7)
+private val F_CARD = Color(0xFFFFFFFF)
+private val F_NAVY = Color(0xFF13233F)
+private val F_INK = Color(0xFF111827)
+private val F_MUTED = Color(0xFF4B5563)
+private val F_LINE = Color(0xFFE5E7EB)
+private val F_BLUE_BG = Color(0xFFDBE7FF)
+private val F_BLUE = Color(0xFF1E3A8A)
+private val F_ORANGE_BG = Color(0xFFFFE7D3)
+private val F_ORANGE = Color(0xFF8A3A06)
+private val F_GRAY_BG = Color(0xFFECEEF1)
+private val F_GRAY = Color(0xFF374151)
+
+private fun fPct(x: Double?): String =
+    x?.let { (if (it >= 0) "+" else "−") + String.format(Locale.US, "%.1f%%", Math.abs(it * 100)) } ?: "–"
+private fun fPlain(x: Double?): String = x?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "–"
+private fun fNum(x: Double?): String = x?.let { String.format(Locale.US, "%.1f", it) } ?: "–"
+private fun fUsd(x: Double?): String = x?.let { "$" + String.format(Locale.US, "%,.2f", it) } ?: "–"
+private fun fScore(x: Double?): String = x?.let { String.format(Locale.US, "%.0f", it) } ?: "–"
+private fun fTime(t: Long): String =
+    java.text.SimpleDateFormat("d MMM HH:mm", Locale("th", "TH")).format(java.util.Date(t))
+
+class FundsActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = F_NAVY, background = F_BG, surface = F_BG)) {
+                Surface(Modifier.fillMaxSize(), color = F_BG) {
+                    Box(Modifier.systemBarsPadding()) { FundsRoot(this@FundsActivity) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FundsRoot(ctx: Context) {
+    var scan by remember { mutableStateOf(FundStore.load(ctx)) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val run: () -> Unit = {
+        if (!busy) {
+            busy = true
+            scope.launch {
+                val err = FundScanner.scan(ctx) { msg -> status = msg }
+                scan = FundStore.load(ctx)
+                status = err
+                busy = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val s = scan
+        if (s == null || System.currentTimeMillis() - s.at > 6 * 3_600_000L) run()
+    }
+
+    val all = scan?.rows ?: emptyList()
+    val picked = open?.let { sym -> all.firstOrNull { it.sym == sym } }
+    if (picked != null) {
+        val group = all.filter { it.other == picked.other }
+        BackHandler { open = null }
+        FundDetail(picked, group.indexOf(picked) + 1, group.size) { open = null }
+    } else {
+        FundList(scan, busy, status, run) { open = it }
+    }
+}
+
+@Composable
+private fun ScoreChip(score: Double?) {
+    val (bg, fg) = when {
+        score == null -> Pair(F_GRAY_BG, F_GRAY)
+        score >= 60 -> Pair(F_BLUE_BG, F_BLUE)
+        score >= 40 -> Pair(F_GRAY_BG, F_GRAY)
+        else -> Pair(F_ORANGE_BG, F_ORANGE)
+    }
+    Text(
+        fScore(score), color = fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun SectionHead(title: String, hint: String) {
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
+        Text(hint, fontSize = 12.sp, color = F_MUTED)
+    }
+}
+
+@Composable
+private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh: () -> Unit, onOpen: (String) -> Unit) {
+    val rows = scan?.rows?.filter { !it.other } ?: emptyList()
+    val others = scan?.rows?.filter { it.other } ?: emptyList()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("สแกนกองทุน ETF", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
+                    Text(
+                        if (scan != null) "อัปเดต " + fTime(scan.at) + " · อัปเดตเองทุก 12 ชม." else "ยังไม่มีข้อมูล",
+                        fontSize = 12.sp, color = F_MUTED
+                    )
+                }
+                TextButton(onRefresh, enabled = !busy) { Text(if (busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+            }
+            if (status != null) {
+                Text(status, fontSize = 13.sp, color = F_MUTED, modifier = Modifier.padding(top = 6.dp))
+            }
+            if (rows.isEmpty() && busy) {
+                Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator(color = F_NAVY)
+                }
+                Text("ครั้งแรกใช้เวลาราว 2–3 นาที เพราะต้องดึงหุ้นท็อป 10 ของทุกกอง", fontSize = 12.sp, color = F_MUTED)
+            }
+        }
+        if (rows.isNotEmpty()) {
+            item {
+                SectionHead("คะแนนรวมสูงสุด · ท็อป 3", "แตะเพื่อดูหุ้นในกอง")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.take(3).forEachIndexed { i, r ->
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(F_CARD)
+                                .clickable { onOpen(r.sym) }.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
+                                Text("${i + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(fScore(r.score), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_BLUE)
+                            Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
+                            Text("EMA200 " + fPct(r.emaDist), fontSize = 11.sp, color = F_MUTED)
+                        }
+                    }
+                }
+                SectionHead("อันดับทุกอุตสาหกรรม", "คะแนนรวม มาก → น้อย")
+            }
+            items(rows, key = { it.sym }) { r ->
+                val rank = rows.indexOf(r) + 1
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+                        .clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                        Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
+                        Text(
+                            "EMA200 " + fPct(r.emaDist) + " · อัปไซด์เป้านักวิเคราะห์ " + fPct(r.upside),
+                            fontSize = 12.sp, color = F_MUTED
+                        )
+                        if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                    }
+                    ScoreChip(r.score)
+                }
+            }
+        }
+        if (others.isNotEmpty()) {
+            item { SectionHead("บิตคอยน์ ทองคำ พันธบัตร", "คะแนนจาก EMA200 อย่างเดียว") }
+            items(others, key = { it.sym }) { r ->
+                val rank = others.indexOf(r) + 1
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+                        .clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                        Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
+                        Text("EMA200 " + fPct(r.emaDist), fontSize = 12.sp, color = F_MUTED)
+                        if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                    }
+                    ScoreChip(r.score)
+                }
+            }
+        }
+        item {
+            Text(
+                "คะแนนรวม 0–100 = อัปไซด์ถึงราคาเป้าเฉลี่ยของนักวิเคราะห์ (ถ่วงน้ำหนักหุ้นท็อป 10 ในกอง) 70% + ระยะห่างจากเส้น EMA 200 วัน 30% " +
+                    "บิตคอยน์ ทองคำ และพันธบัตรไม่มีหุ้นในกองหรือราคาเป้า จึงจัดอันดับแยกด้วย EMA200 อย่างเดียว " +
+                    "ราคาต่ำกว่าเส้น EMA200 มาก = ถูกเชิงเทคนิค ข้อมูลจาก Yahoo Finance (ฟรี ไม่เป็นทางการ อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
+                fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Metric(label: String, value: String, hint: String, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(F_CARD).padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Text(label, fontSize = 12.sp, color = F_MUTED)
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
+        Text(hint, fontSize = 11.sp, color = F_MUTED)
+    }
+}
+
+@Composable
+private fun MetricRow(a: @Composable (Modifier) -> Unit, b: @Composable (Modifier) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        a(Modifier.weight(1f))
+        b(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        item {
+            TextButton(onBack) { Text("‹ กลับ") }
+            Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
+            Text((if (r.other) "" else "กลุ่ม") + r.sector + " · ทางเลือก " + r.alt, fontSize = 14.sp, color = F_MUTED)
+            Text("อันดับ $rank จาก $total · คะแนนรวม " + fScore(r.score) + "/100", fontSize = 13.sp, color = F_BLUE, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            if (r.err != null) Text(r.err, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
+            Spacer(Modifier.height(14.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(F_CARD).padding(16.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("ราคาเทียบเส้น EMA 200 วัน", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
+                    Text(fPct(r.emaDist), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if ((r.emaDist ?: 0.0) < 0) F_BLUE else F_ORANGE)
+                }
+                Text("ราคา " + fUsd(r.price) + " · EMA200 " + fUsd(r.ema), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
+                Text("ต่ำกว่าเส้น = ถูกเชิงเทคนิค · สูงกว่าเส้นมาก = ราคาวิ่งนำไปแล้ว", fontSize = 12.sp, color = F_MUTED)
+            }
+            if (r.other) {
+                SectionHead("ตัวชี้วัด", "")
+                MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) })
+                Text("สินทรัพย์นี้ไม่มีหุ้นในกองหรือราคาเป้านักวิเคราะห์ คะแนนจึงมาจาก EMA200 อย่างเดียว", fontSize = 12.sp, color = F_MUTED)
+            } else {
+                SectionHead("ตัวชี้วัด", "เฉลี่ยถ่วงน้ำหนักหุ้นท็อป 10")
+                MetricRow({ Metric("อัปไซด์ถึงราคาเป้า", fPct(r.upside), "เป้าเฉลี่ยนักวิเคราะห์", it) }, { Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) })
+                MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
+                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.score), "70% มูลค่า + 30% EMA", it) })
+                SectionHead("หุ้นท็อป 10 ในกอง", "คะแนนรวม มาก → น้อย")
+                if (r.holdings.isEmpty()) Text("ยังไม่มีรายชื่อหุ้น ลองรีเฟรชอีกครั้งภายหลัง", fontSize = 13.sp, color = F_MUTED)
+            }
+        }
+        items(r.holdings) { h ->
+            val i = r.holdings.indexOf(h) + 1
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("$i", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(h.sym, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                    Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "สัดส่วน " + fPlain(h.weight) + " · P/E " + fNum(h.pe) + " · EMA200 " + fPct(h.emaDist),
+                        fontSize = 12.sp, color = F_MUTED
+                    )
+                    Text("อัปไซด์ถึงราคาเป้า " + fPct(h.upside), fontSize = 12.sp, color = F_MUTED)
+                }
+                ScoreChip(h.score)
+            }
+        }
+        item {
+            Text(
+                "ราคาเป้าคือค่าเฉลี่ยที่นักวิเคราะห์คาดการณ์ ไม่ใช่มูลค่าที่แน่นอน ใช้ประกอบการตัดสินใจเท่านั้น ไม่ใช่คำแนะนำการลงทุน",
+                fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
+            )
+        }
+    }
+}

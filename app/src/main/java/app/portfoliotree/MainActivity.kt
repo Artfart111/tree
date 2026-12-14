@@ -851,6 +851,7 @@ fun SettingsSheet(vm: PTViewModel) {
             vm.msg = "เครื่องนี้ไม่รองรับการตั้งวอลเปเปอร์สดจากแอป"
         }
     }, Modifier.fillMaxWidth()) { Text("🖼 ตั้งเป็นวอลเปเปอร์สด (ต้นไม้ขยับจริง)") }
+    OutlinedButton({ wctx.startActivity(Intent(wctx, FundsActivity::class.java)) }, Modifier.fillMaxWidth()) { Text("📊 สแกนกองทุน ETF (จัดอันดับถูก-แพง)") }
     OutlinedButton({ vm.sheet = Sheet.Sell(null) }, Modifier.fillMaxWidth()) { Text("📉 ลดจำนวนหุ้น (ขายบางส่วน)") }
     OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(Logic.goalUsd(s))})") }
     TextButton({ if (!confirm) confirm = true else vm.resetAll() }) {
