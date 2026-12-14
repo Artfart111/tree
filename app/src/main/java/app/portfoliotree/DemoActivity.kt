@@ -90,13 +90,13 @@ class DemoActivity : ComponentActivity() {
 @Composable
 private fun DemoScreen(activity: DemoActivity) {
     val lifecycle = activity.lifecycle
+    val resume = remember { DemoStore.selection(activity) }
     var months by rememberSaveable { mutableIntStateOf(3) }
-    var picked by rememberSaveable { mutableStateOf<DemoMode?>(null) }
-    var style by rememberSaveable { mutableStateOf(DemoStyle.ETF) }
+    var picked by rememberSaveable { mutableStateOf(resume?.mode) }
+    var style by rememberSaveable { mutableStateOf(resume?.style ?: DemoStyle.ETF) }
     var group by rememberSaveable { mutableStateOf<DemoGroup?>(null) }
-    var amount by rememberSaveable { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf(DemoStore.draftAmount(activity)) }
     var showSignals by rememberSaveable { mutableStateOf(false) }
-    var showRunHoldings by rememberSaveable { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var scan by remember { mutableStateOf(FundStore.load(activity)) }
     var scanBusy by remember { mutableStateOf(false) }
@@ -105,14 +105,19 @@ private fun DemoScreen(activity: DemoActivity) {
     val weekly = FundStore.weekly(activity)
     val mode = picked ?: regime?.mode ?: DemoMode.HYBRID
     var run by remember(mode, style) { mutableStateOf(DemoStore.load(activity, mode, style)) }
-    var showPreviousRun by rememberSaveable(mode, style) { mutableStateOf(false) }
     val previousRuns = remember(mode, style) {
         if (style == DemoStyle.STOCKS) DemoStore.loadPreviousStockRuns(activity, mode) else emptyList()
+    }
+    var showPreviousRun by rememberSaveable(mode, style) {
+        mutableStateOf(run == null && resume == DemoSelection(mode, style) && previousRuns.isNotEmpty())
     }
     var actionMessage by remember(mode, style) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(lifecycle) {
+        var hasResumed = false
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (hasResumed) refresh++
+            hasResumed = true
             while (true) {
                 delay(5 * 60_000L)
                 refresh++
@@ -172,8 +177,11 @@ private fun DemoScreen(activity: DemoActivity) {
     val canStart = !priceBusy && portfolio.unfilled.isEmpty() &&
         portfolio.holdings.isNotEmpty() && portfolio.holdings.all { it.symbol in baseline }
     val amountValue = amount.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-    val summaryGroup = portfolio.holdings.groupBy { it.group }.mapValues { (_, positions) -> positions.sumOf { it.weight } }
-    val filtered = portfolio.holdings.filter { group == null || it.group == group }
+    val capital = currentRun?.capitalThb
+    val displayedHoldings = currentRun?.holdings ?: portfolio.holdings
+    val allocationAmount = if (currentRun == null) amountValue else capital
+    val summaryGroup = displayedHoldings.groupBy { it.group }.mapValues { (_, positions) -> positions.sumOf { it.weight } }
+    val filtered = displayedHoldings.filter { group == null || it.group == group }
         .sortedWith(compareBy<DemoHolding> { it.group }.thenBy { it.sector }.thenByDescending { it.score ?: -1.0 })
 
     LazyColumn(
@@ -215,14 +223,20 @@ private fun DemoScreen(activity: DemoActivity) {
             OutlinedTextField(
                 value = amount, onValueChange = { value ->
                     if (value.length <= 18 && value.all { it in '0'..'9' || it == '.' || it == ',' } &&
-                        value.count { it == '.' } <= 1) amount = value
-                }, label = { Text("เงินลงทุนเดโม (บาท)") },
+                        value.count { it == '.' } <= 1) {
+                        amount = value
+                        DemoStore.saveDraftAmount(activity, amount)
+                    }
+                }, label = { Text(if (capital == null) "เงินลงทุนเดโม (บาท)" else "เงินสำหรับดูผลย้อนหลัง (บาท)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(), singleLine = true
             )
-            Text("แสดงยอดตามสัดส่วนพอร์ตและผลกำไร/ขาดทุนเป็นบาทเมื่อกรอกเงิน", style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-            Text("ผลย้อนหลัง", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (capital == null) {
+                Text("กรอกเงินเพื่อดูยอดจัดสรรและกำไร/ขาดทุนเป็นบาท", style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp))
+            }
+            Text("ผลย้อนหลัง", modifier = Modifier.padding(top = 12.dp),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (period in listOf(3, 6, 12)) {
                     FilterChip(selected = months == period, onClick = { months = period }, label = { Text("$period เดือน") })
@@ -234,7 +248,11 @@ private fun DemoScreen(activity: DemoActivity) {
                 for (alternative in DemoMode.entries) {
                     val result = results[alternative]?.value
                     Surface(
-                        modifier = Modifier.weight(1f).clickable { picked = alternative; group = null },
+                        modifier = Modifier.weight(1f).clickable {
+                            picked = alternative
+                            group = null
+                            DemoStore.rememberRun(activity, alternative, style)
+                        },
                         shape = MaterialTheme.shapes.medium,
                         color = if (mode == alternative) MaterialTheme.colorScheme.primaryContainer else Color.White
                     ) {
@@ -258,7 +276,11 @@ private fun DemoScreen(activity: DemoActivity) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DemoStyle.entries.forEach { kind ->
                     FilterChip(
-                        selected = kind == style, onClick = { style = kind; group = null },
+                        selected = kind == style, onClick = {
+                            style = kind
+                            group = null
+                            DemoStore.rememberRun(activity, mode, kind)
+                        },
                         label = { Text(kind.label) }
                     )
                 }
@@ -270,7 +292,7 @@ private fun DemoScreen(activity: DemoActivity) {
             }
             if (scanBusy) Text(scanStatus ?: "กำลังโหลดคะแนนสินทรัพย์", style = MaterialTheme.typography.bodySmall)
             else if (scan == null && scanStatus != null) Text(scanStatus.orEmpty(), style = MaterialTheme.typography.bodySmall)
-            if (portfolio.unfilled.isNotEmpty()) {
+            if (currentRun == null && portfolio.unfilled.isNotEmpty()) {
                 Text("ยังมีคะแนนหุ้นไม่ครบในกลุ่ม ${portfolio.unfilled.joinToString()}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
@@ -282,9 +304,12 @@ private fun DemoScreen(activity: DemoActivity) {
                     if (currentRun == null) {
                         Button(
                             onClick = {
-                                val newRun = DemoRun(System.currentTimeMillis(), portfolio.holdings, baseline)
-                                if (DemoStore.start(activity, mode, style, newRun)) run = newRun
-                                else actionMessage = "บันทึกเดโมไม่ได้ กรุณาลองอีกครั้ง"
+                                val newRun = DemoRun(System.currentTimeMillis(), portfolio.holdings, baseline, amountValue)
+                                if (DemoStore.start(activity, mode, style, newRun)) {
+                                    run = newRun
+                                    picked = mode
+                                    actionMessage = null
+                                } else actionMessage = "บันทึกเดโมไม่ได้ กรุณาลองอีกครั้ง"
                             }, enabled = canStart, modifier = Modifier.fillMaxWidth()
                         ) { Text("เริ่มเดโม ${mode.label}") }
                         val message = when {
@@ -297,17 +322,29 @@ private fun DemoScreen(activity: DemoActivity) {
                     } else {
                         Text("ผลตั้งแต่เริ่มเดโม", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         val began = Instant.ofEpochMilli(currentRun.started).atZone(ZoneId.systemDefault())
-                        Text("เริ่ม ${began.format(DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm"))} · ${style.label}",
+                        Text("เริ่ม ${began.format(DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm"))} · ${mode.label} · ${style.label}",
                             style = MaterialTheme.typography.bodySmall)
                         if (live == null) Text(if (priceBusy) "กำลังอัปเดตราคา" else "ราคาอัปเดตไม่ครบ", style = MaterialTheme.typography.bodySmall)
                         else DemoValue(live)
-                        if (live != null && amountValue != null) {
-                            Text("กำไร/ขาดทุนสมมติ ${signedDemoBaht(live * amountValue)}")
+                        if (capital != null) {
+                            Text("เงินต้นเดโม ${demoBaht(capital)}", style = MaterialTheme.typography.bodySmall)
+                            if (live != null) {
+                                Text("กำไร/ขาดทุนสมมติ ${signedDemoBaht(live * capital)}")
+                                Text("มูลค่าพอร์ตสมมติ ${demoBaht(capital * (1.0 + live))}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            Text("กรอกเงินลงทุนด้านบนเพื่อเพิ่มเงินต้นให้เดโมนี้", style = MaterialTheme.typography.bodySmall)
+                            if (amountValue != null) {
+                                TextButton(onClick = {
+                                    if (DemoStore.saveCapital(activity, mode, style, currentRun.started, amountValue)) {
+                                        run = currentRun.copy(capitalThb = amountValue)
+                                        actionMessage = null
+                                    } else actionMessage = "บันทึกเงินต้นไม่ได้ กรุณาลองอีกครั้ง"
+                                }, contentPadding = PaddingValues(0.dp)) {
+                                    Text("บันทึกเงินต้นเดโม")
+                                }
+                            }
                         }
-                        TextButton(onClick = { showRunHoldings = !showRunHoldings }, contentPadding = PaddingValues(0.dp)) {
-                            Text(if (showRunHoldings) "ซ่อนรายการตอนเริ่มเดโม" else "ดูรายการตอนเริ่มเดโม")
-                        }
-                        if (showRunHoldings) currentRun.holdings.forEach { DemoHoldingRow(it, amountValue) }
                     }
                     if (previousRuns.isNotEmpty()) {
                         TextButton(onClick = { showPreviousRun = !showPreviousRun }, contentPadding = PaddingValues(0.dp)) {
@@ -319,8 +356,15 @@ private fun DemoScreen(activity: DemoActivity) {
                                 style = MaterialTheme.typography.bodySmall)
                             val priorResult = latestPrices?.let { prior.change(it, now) }
                             if (priorResult == null) Text(if (priceBusy) "กำลังอัปเดตราคา" else "ราคาอัปเดตไม่ครบ")
-                            else DemoValue(priorResult)
-                            prior.holdings.forEach { DemoHoldingRow(it, amountValue) }
+                            else {
+                                DemoValue(priorResult)
+                                val priorCapital = prior.capitalThb ?: amountValue
+                                if (priorCapital != null) Text("กำไร/ขาดทุนสมมติ ${signedDemoBaht(priorResult * priorCapital)}")
+                            }
+                            prior.holdings.forEach { holding ->
+                                val change = latestPrices?.let { prior.holdingChange(holding.symbol, it, now) }
+                                DemoHoldingRow(holding, prior.capitalThb ?: amountValue, change)
+                            }
                         }
                     }
                     actionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -329,11 +373,15 @@ private fun DemoScreen(activity: DemoActivity) {
         }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(group?.label ?: "สินทรัพย์ในพอร์ต", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                Text(group?.label ?: if (currentRun == null) "สินทรัพย์ในพอร์ต" else "สินทรัพย์ที่ถือในเดโม",
+                    Modifier.weight(1f), fontWeight = FontWeight.Bold)
                 if (group != null) TextButton(onClick = { group = null }) { Text("ดูทั้งหมด") }
             }
         }
-        items(filtered) { holding -> DemoHoldingRow(holding, amountValue) }
+        items(filtered) { holding ->
+            val change = latestPrices?.let { currentRun?.holdingChange(holding.symbol, it, now) }
+            DemoHoldingRow(holding, allocationAmount, change)
+        }
         item {
             Text("ผลตอบแทนคิดจากราคาใน USD รวมผลของอัตราแลกเปลี่ยนของสินทรัพย์ต่างสกุล เงินสดสมมติไม่คิดดอกเบี้ย ผลยังไม่รวมปันผล ค่าธรรมเนียม และภาษี",
                 style = MaterialTheme.typography.bodySmall)
@@ -407,7 +455,7 @@ private fun demoBaht(value: Double): String =
 private fun signedDemoBaht(value: Double): String = (if (value < 0) "−" else "+") + demoBaht(abs(value))
 
 @Composable
-private fun DemoHoldingRow(holding: DemoHolding, amount: Double?) {
+private fun DemoHoldingRow(holding: DemoHolding, amount: Double?, change: Double?) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(holding.symbol, fontWeight = FontWeight.SemiBold)
@@ -417,6 +465,11 @@ private fun DemoHoldingRow(holding: DemoHolding, amount: Double?) {
         Column(Modifier.padding(start = 8.dp), horizontalAlignment = Alignment.End) {
             Text("${fmtDemoNumber(holding.weight * 100)}%", fontWeight = FontWeight.SemiBold)
             if (amount != null) Text(demoBaht(holding.weight * amount), style = MaterialTheme.typography.bodySmall)
+            if (change != null) {
+                val percent = (if (change < 0) "−" else "+") + fmtDemoNumber(abs(change) * 100) + "%"
+                val profit = amount?.let { " · ${signedDemoBaht(holding.weight * it * change)}" }.orEmpty()
+                Text(percent + profit, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

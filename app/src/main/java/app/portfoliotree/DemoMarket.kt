@@ -1,6 +1,7 @@
 package app.portfoliotree
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -107,7 +108,44 @@ internal object DemoMarket {
     }
 }
 
+internal data class DemoSelection(val mode: DemoMode, val style: DemoStyle)
+
 internal object DemoStore {
+    private const val RESUME_MODE = "resume_mode"
+    private const val RESUME_STYLE = "resume_style"
+    private const val DRAFT_AMOUNT = "draft_amount_thb"
+
+    fun selection(ctx: Context): DemoSelection? {
+        val storage = prefs(ctx)
+        val mode = DemoMode.entries.firstOrNull { it.name == storage.getString(RESUME_MODE, null) }
+        val style = DemoStyle.entries.firstOrNull { it.name == storage.getString(RESUME_STYLE, null) }
+        if (mode != null && style != null && load(ctx, mode, style) != null) return DemoSelection(mode, style)
+
+        // Earlier versions stored runs without recording which one was on screen.
+        val selections = DemoMode.entries.flatMap { option ->
+            DemoStyle.entries.map { DemoSelection(option, it) }
+        }
+        val latestRun = selections.mapNotNull { selection ->
+            load(ctx, selection.mode, selection.style)?.let { selection to it.started }
+        }.maxByOrNull { it.second }?.first
+        return latestRun ?: DemoMode.entries.mapNotNull { option ->
+            loadPreviousStockRuns(ctx, option).maxOfOrNull { it.started }?.let { DemoSelection(option, DemoStyle.STOCKS) to it }
+        }.maxByOrNull { it.second }?.first
+    }
+
+    fun rememberRun(ctx: Context, mode: DemoMode, style: DemoStyle) {
+        if (load(ctx, mode, style) != null) prefs(ctx).edit().resume(mode, style).apply()
+    }
+
+    fun draftAmount(ctx: Context): String = prefs(ctx).getString(DRAFT_AMOUNT, "").orEmpty()
+
+    fun saveDraftAmount(ctx: Context, amount: String) {
+        prefs(ctx).edit().putString(DRAFT_AMOUNT, amount).apply()
+    }
+
+    private fun SharedPreferences.Editor.resume(mode: DemoMode, style: DemoStyle): SharedPreferences.Editor =
+        putString(RESUME_MODE, mode.name).putString(RESUME_STYLE, style.name)
+
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("demo_portfolio", Context.MODE_PRIVATE)
     private fun originalKey(mode: DemoMode, style: DemoStyle) = "${mode.name}_${style.name}"
 
@@ -139,13 +177,18 @@ internal object DemoStore {
             DemoHolding(row.getString("symbol"), row.getString("name"), DemoGroup.valueOf(row.getString("group")),
                 row.getDouble("weight"), row.optString("sector"), row.optDouble("score").takeIf { it.isFinite() })
         }
-        DemoRun(data.getLong("started"), holdings, marks.keys().asSequence().associateWith { symbol ->
+        val base = marks.keys().asSequence().associateWith { symbol ->
             val mark = marks.getJSONObject(symbol)
             DemoMark(LocalDate.parse(mark.getString("date")), mark.getDouble("price"), mark.getDouble("fx"))
-        })
+        }
+        val capital = data.optDouble("capital_thb").takeIf { it.isFinite() && it > 0 }
+        DemoRun(data.getLong("started"), holdings, base, capital)
     }.getOrNull()
 
+    @Synchronized
     fun start(ctx: Context, mode: DemoMode, style: DemoStyle, run: DemoRun): Boolean {
+        val key = key(ctx, mode, style)
+        if (load(ctx, key) != null) return false
         val rows = JSONArray()
         run.holdings.forEach { holding ->
             rows.put(JSONObject().put("symbol", holding.symbol).put("name", holding.name)
@@ -157,6 +200,19 @@ internal object DemoStore {
             marks.put(symbol, JSONObject().put("date", mark.date.toString()).put("price", mark.price).put("fx", mark.fx))
         }
         val data = JSONObject().put("started", run.started).put("holdings", rows).put("base", marks)
-        return prefs(ctx).edit().putString(key(ctx, mode, style), data.toString()).commit()
+        run.capitalThb?.let { data.put("capital_thb", it) }
+        return prefs(ctx).edit().putString(key, data.toString()).resume(mode, style).commit()
+    }
+
+    @Synchronized
+    fun saveCapital(ctx: Context, mode: DemoMode, style: DemoStyle, started: Long, capital: Double): Boolean {
+        if (!capital.isFinite() || capital <= 0) return false
+        val key = key(ctx, mode, style)
+        val storage = prefs(ctx)
+        val raw = storage.getString(key, null) ?: return false
+        val data = runCatching { JSONObject(raw) }.getOrNull() ?: return false
+        if (data.optLong("started") != started || data.has("capital_thb")) return false
+        data.put("capital_thb", capital)
+        return storage.edit().putString(key, data.toString()).commit()
     }
 }
