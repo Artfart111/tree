@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
@@ -126,7 +127,8 @@ data class StockRow(
     val sym: String, val name: String, val weight: Double,
     val price: Double?, val target: Double?, val upside: Double?,
     val emaDist: Double?, val pe: Double?, val roe: Double?, val score: Double?,
-    val de: Double? = null, val margin: Double? = null, val growth: Double? = null, val fund: Double? = null
+    val de: Double? = null, val margin: Double? = null, val growth: Double? = null, val fund: Double? = null,
+    val emaDistW: Double? = null
 )
 
 data class EtfRow(
@@ -139,7 +141,8 @@ data class EtfRow(
     val peRef: Double? = null,
     val factors: List<Factor> = emptyList(),
     val intl: Boolean = false,
-    val parent: String = ""
+    val parent: String = "",
+    val emaW: Double? = null, val emaDistW: Double? = null
 )
 
 data class FundScan(val rows: List<EtfRow>, val at: Long)
@@ -154,6 +157,10 @@ object FundStore {
     fun load(c: Context): FundScan? = prefs(c).getString("scan", null)?.let { parse(it) }
 
     /** Stores ready-made JSON (from the cloud scan) after checking that it parses. */
+    /** EMA200 time frame switch: weekly (default) or daily. */
+    fun weekly(c: Context): Boolean = prefs(c).getBoolean("weekly", true)
+    fun setWeekly(c: Context, v: Boolean) { prefs(c).edit().putBoolean("weekly", v).apply() }
+
     fun saveRaw(c: Context, raw: String) { prefs(c).edit().putString("scan", raw).apply() }
 
     fun parse(raw: String): FundScan? = try {
@@ -168,7 +175,7 @@ object FundStore {
                     StockRow(
                         h.optString("sym"), h.optString("name"), h.optDouble("weight", 0.0),
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
-                        h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund")
+                        h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW")
                     )
                 }
                 EtfRow(
@@ -184,7 +191,8 @@ object FundStore {
                         }
                     },
                     r.optBoolean("intl", false),
-                    r.optString("parent", "")
+                    r.optString("parent", ""),
+                    r.dN("emaW"), r.dN("emaDistW")
                 )
             }
             FundScan(rows, o.optLong("at", 0L))
@@ -211,13 +219,14 @@ object FundStore {
             o.put("factors", fa)
             o.put("intl", r.intl)
             o.put("parent", r.parent)
+            o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW)
             val ha = JSONArray()
             r.holdings.forEach { h ->
                 val j = JSONObject()
                 j.put("sym", h.sym); j.put("name", h.name); j.put("weight", h.weight)
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
-                j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund)
+                j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -425,8 +434,13 @@ object FundScore {
         return if (v.size % 2 == 1) v[m] else (v[m - 1] + v[m]) / 2
     }
 
-    /** Distance from EMA200: 10% or more above = 0, 15% or more below = 100. */
-    fun emaScore(dist: Double?): Double? = dist?.let { clamp01((10 - it * 100) / 25) * 100 }
+    /**
+     * Distance from EMA200. Daily: 10% or more above = 0, 15% or more below = 100.
+     * Weekly (a ~4-year line, so prices sit further from it): 50% or more above = 0, 10% or more below = 100.
+     */
+    fun emaScore(dist: Double?, weekly: Boolean = false): Double? = dist?.let {
+        if (weekly) clamp01((50 - it * 100) / 60) * 100 else clamp01((10 - it * 100) / 25) * 100
+    }
 
     /**
      * Balance sheet and earnings quality, 0–100: the average of whichever parts are known.
@@ -503,23 +517,40 @@ object FundScore {
     }
 
     /** Factors plus EMA200 at 30%; missing parts are left out and the rest re-weighted. */
-    fun otherTotal(fs: List<Factor>, dist: Double?): Double? {
+    fun otherTotal(fs: List<Factor>, dist: Double?, weekly: Boolean = false): Double? {
         val parts = fs.mapNotNull { f -> f.score?.let { Pair(it, f.weight) } } +
-            listOfNotNull(emaScore(dist)?.let { Pair(it, W_EMA) })
+            listOfNotNull(emaScore(dist, weekly)?.let { Pair(it, W_EMA) })
         val w = parts.sumOf { it.second }
         return if (w <= 0) null else parts.sumOf { it.first * it.second } / w
     }
 
     /** P/E vs group 35% + fundamentals 35% + EMA200 30%; missing parts are left out and the rest re-weighted. */
-    fun total(pe: Double?, dist: Double?, fund: Double?): Double? {
+    fun total(pe: Double?, dist: Double?, fund: Double?, weekly: Boolean = false): Double? {
         val parts = listOfNotNull(
             pe?.let { Pair(it, W_PE) },
             fund?.let { Pair(it, W_FUND) },
-            emaScore(dist)?.let { Pair(it, W_EMA) }
+            emaScore(dist, weekly)?.let { Pair(it, W_EMA) }
         )
         val w = parts.sumOf { it.second }
         return if (w <= 0) null else parts.sumOf { it.first * it.second } / w
     }
+}
+
+/** EMA200 distance for the chosen time frame; weekly falls back to daily when there are fewer than 200 weekly bars. */
+fun EtfRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist else emaDist
+fun EtfRow.weeklyUsed(weekly: Boolean): Boolean = weekly && emaDistW != null
+fun EtfRow.scoreFor(weekly: Boolean): Double? = when {
+    other -> FundScore.otherTotal(factors, distFor(weekly), weeklyUsed(weekly))
+    price == null -> null
+    else -> FundScore.total(FundScore.peScore(pe, peRef), distFor(weekly), fund, weeklyUsed(weekly))
+}
+fun StockRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist else emaDist
+fun StockRow.scoreFor(weekly: Boolean, peRef: Double?): Double? =
+    FundScore.total(FundScore.peScore(pe, peRef), distFor(weekly), fund, weekly && emaDistW != null)
+fun emaLabel(weekly: Boolean, hasWeekly: Boolean): String = when {
+    !weekly -> "EMA200 วัน"
+    hasWeekly -> "EMA200 สัปดาห์"
+    else -> "EMA200 วัน (แท่งสัปดาห์ไม่พอ)"
 }
 
 // ---------------------------------------------------------------- scanner
@@ -535,6 +566,13 @@ object FundScanner {
             price = cl.last()
             val e = FundScore.ema200(cl)
             if (e != null && e > 0) dist = price / e - 1
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        delay(PAUSE)
+        var distW: Double? = null
+        try {
+            val wk = YF.series(sym, "10y", "1wk")
+            val ew = FundScore.ema200(wk)
+            if (ew != null && ew > 0) distW = (price ?: wk.last()) / ew - 1
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
         var target: Double? = null
@@ -558,7 +596,7 @@ object FundScanner {
         delay(PAUSE)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
         val fund = FundScore.fundScore(de, margin, growth, roe)
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, fund)
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, fund, distW)
     }
 
     private fun weighted(hs: List<StockRow>, f: (StockRow) -> Double?): Double? {
@@ -577,6 +615,10 @@ object FundScanner {
         val price = cl.last()
         val ema = FundScore.ema200(cl)
         val dist = if (ema != null && ema > 0) price / ema - 1 else null
+        delay(PAUSE)
+        var emaW: Double? = null
+        try { emaW = FundScore.ema200(YF.series(s.sym, "10y", "1wk")) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        val distW = if (emaW != null && emaW > 0) price / emaW - 1 else null
         delay(PAUSE)
         var yld: Double? = null
         var expense: Double? = null
@@ -609,7 +651,7 @@ object FundScanner {
             if (holdings.isEmpty() && !s.other) "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" else null,
             s.other,
             weighted(holdings) { it.de }, weighted(holdings) { it.margin }, weighted(holdings) { it.growth }, fund
-        )
+        ).copy(emaW = emaW, emaDistW = distW)
     }
 
     @Volatile var running = false
@@ -751,6 +793,8 @@ fun FundsRoot(ctx: Context) {
     var status by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<String?>(null) }
     var country by remember { mutableStateOf<String?>(null) }
+    var weekly by remember { mutableStateOf(FundStore.weekly(ctx)) }
+    val setWeekly: (Boolean) -> Unit = { weekly = it; FundStore.setWeekly(ctx, it) }
     val scope = rememberCoroutineScope()
 
     val run: () -> Unit = {
@@ -775,13 +819,14 @@ fun FundsRoot(ctx: Context) {
     val parentRow = country?.let { sym -> all.firstOrNull { it.sym == sym } }
     if (picked != null) {
         val group = all.filter { it.other == picked.other && it.parent == picked.parent && (picked.parent.isEmpty() || it.alt == picked.alt) }
+            .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
         BackHandler { open = null }
-        FundDetail(picked, group.indexOf(picked) + 1, group.size) { open = null }
+        FundDetail(picked, group.indexOf(picked) + 1, group.size, weekly) { open = null }
     } else if (parentRow != null) {
         BackHandler { country = null }
-        CountryList(parentRow, all.filter { it.parent == parentRow.sym }, { country = null }) { open = it }
+        CountryList(parentRow, all.filter { it.parent == parentRow.sym }, weekly, { country = null }) { open = it }
     } else {
-        FundList(scan, busy, status, run) { sym ->
+        FundList(scan, busy, status, weekly, setWeekly, run) { sym ->
             if (all.firstOrNull { it.sym == sym }?.intl == true) country = sym else open = sym
         }
     }
@@ -810,9 +855,12 @@ private fun SectionHead(title: String, hint: String) {
 }
 
 @Composable
-private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh: () -> Unit, onOpen: (String) -> Unit) {
-    val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() } ?: emptyList()
-    val others = scan?.rows?.filter { it.other } ?: emptyList()
+private fun FundList(
+    scan: FundScan?, busy: Boolean, status: String?, weekly: Boolean, onWeekly: (Boolean) -> Unit,
+    onRefresh: () -> Unit, onOpen: (String) -> Unit
+) {
+    val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
+    val others = scan?.rows?.filter { it.other }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -824,6 +872,20 @@ private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh:
                     )
                 }
                 TextButton(onRefresh, enabled = !busy) { Text(if (busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (weekly) "EMA200 รายสัปดาห์" else "EMA200 รายวัน", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                    Text(
+                        if (weekly) "เหมาะกับถือยาว · ตัวที่แท่งสัปดาห์ไม่ถึง 200 จะใช้รายวันและบอกไว้" else "ปิดสวิตช์ = ใช้กราฟรายวัน",
+                        fontSize = 11.sp, color = F_MUTED
+                    )
+                }
+                Switch(checked = weekly, onCheckedChange = onWeekly)
             }
             if (status != null) {
                 Text(status, fontSize = 13.sp, color = F_MUTED, modifier = Modifier.padding(top = 6.dp))
@@ -850,9 +912,9 @@ private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh:
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(fScore(r.score), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_BLUE)
+                            Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_BLUE)
                             Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                            Text("EMA200 " + fPct(r.emaDist), fontSize = 11.sp, color = F_MUTED)
+                            Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 11.sp, color = F_MUTED)
                         }
                     }
                 }
@@ -870,13 +932,13 @@ private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh:
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                         Text(
-                            "EMA200 " + fPct(r.emaDist) + " · P/E " + fNum(r.pe) + " (กลาง " + fNum(r.peRef) + ")",
+                            emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · P/E " + fNum(r.pe) + " (กลาง " + fNum(r.peRef) + ")",
                             fontSize = 12.sp, color = F_MUTED
                         )
                         Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund) + " · หนี้/ทุน " + (r.de?.let { String.format(Locale.US, "%.2f", it) } ?: "–"), fontSize = 12.sp, color = F_MUTED)
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
-                    ScoreChip(r.score)
+                    ScoreChip(r.scoreFor(weekly))
                 }
             }
         }
@@ -893,10 +955,10 @@ private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh:
                     Column(Modifier.weight(1f)) {
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                        Text("EMA200 " + fPct(r.emaDist), fontSize = 12.sp, color = F_MUTED)
+                        Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 12.sp, color = F_MUTED)
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
-                    ScoreChip(r.score)
+                    ScoreChip(r.scoreFor(weekly))
                 }
             }
         }
@@ -931,7 +993,10 @@ private fun MetricRow(a: @Composable (Modifier) -> Unit, b: @Composable (Modifie
 }
 
 @Composable
-private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
+private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack: () -> Unit) {
+    val holdRef = FundScore.median(r.holdings.mapNotNull { it.pe })
+    val holds = r.holdings.sortedByDescending { it.scoreFor(weekly, holdRef) ?: -1.0 }
+    val wUsed = r.weeklyUsed(weekly)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             TextButton(onBack) { Text("‹ กลับ") }
@@ -944,15 +1009,16 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
                 },
                 fontSize = 14.sp, color = F_MUTED
             )
-            Text("อันดับ $rank จาก $total · คะแนนรวม " + fScore(r.score) + "/100", fontSize = 13.sp, color = F_BLUE, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            Text("อันดับ $rank จาก $total · คะแนนรวม " + fScore(r.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_BLUE, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             if (r.err != null) Text(r.err, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(14.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(F_CARD).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("ราคาเทียบเส้น EMA 200 วัน", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
-                    Text(fPct(r.emaDist), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if ((r.emaDist ?: 0.0) < 0) F_BLUE else F_ORANGE)
+                    Text(if (wUsed) "ราคาเทียบเส้น EMA 200 สัปดาห์" else "ราคาเทียบเส้น EMA 200 วัน", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
+                    Text(fPct(r.distFor(weekly)), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if ((r.distFor(weekly) ?: 0.0) < 0) F_BLUE else F_ORANGE)
                 }
-                Text("ราคา " + fUsd(r.price) + " · EMA200 " + fUsd(r.ema), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
+                Text("ราคา " + fUsd(r.price) + " · EMA200 " + fUsd(if (wUsed) r.emaW else r.ema), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
+                if (weekly && !wUsed) Text("ใช้กราฟรายวันแทน เพราะแท่งเทียนรายสัปดาห์มีไม่ถึง 200 แท่ง", fontSize = 12.sp, color = F_ORANGE)
                 Text("ต่ำกว่าเส้น = ถูกเชิงเทคนิค · สูงกว่าเส้นมาก = ราคาวิ่งนำไปแล้ว", fontSize = 12.sp, color = F_MUTED)
             }
             if (r.other) {
@@ -977,18 +1043,18 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("ราคาเทียบ EMA 200 วัน · 30%", fontSize = 13.sp, color = F_MUTED)
-                        Text(fPct(r.emaDist), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
+                        Text(emaLabel(weekly, r.emaDistW != null) + " · 30%", fontSize = 13.sp, color = F_MUTED)
+                        Text(fPct(r.distFor(weekly)), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
                         Text("ต่ำกว่าเส้น = ถูกเชิงเทคนิค", fontSize = 11.sp, color = F_MUTED)
                     }
-                    ScoreChip(FundScore.emaScore(r.emaDist))
+                    ScoreChip(FundScore.emaScore(r.distFor(weekly), wUsed))
                 }
                 MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) })
             } else {
                 SectionHead("ตัวชี้วัด", "เฉลี่ยถ่วงน้ำหนักหุ้นท็อป 10")
                 MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent.isNotEmpty()) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), "ต่ำกว่านี้ = ถูกกว่า", it) })
                 MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
-                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.score), "P/E 35 · พื้นฐาน 35 · EMA 30", it) })
+                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), "P/E 35 · พื้นฐาน 35 · EMA 30", it) })
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
                 MetricRow({ Metric("หนี้ต่อทุน (D/E)", r.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "–", "ต่ำกว่า 1 เท่าถือว่าดี", it) }, { Metric("อัตรากำไรสุทธิ", fPlain(r.margin), "ยิ่งสูงยิ่งดี", it) })
                 MetricRow({ Metric("กำไรเติบโต", fPct(r.growth), "เทียบปีก่อน", it) }, { Metric("คะแนนพื้นฐาน", fScore(r.fund), "หนี้ กำไร การเติบโต ROE", it) })
@@ -996,8 +1062,8 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
                 if (r.holdings.isEmpty()) Text("ยังไม่มีรายชื่อหุ้น ลองรีเฟรชอีกครั้งภายหลัง", fontSize = 13.sp, color = F_MUTED)
             }
         }
-        items(r.holdings) { h ->
-            val i = r.holdings.indexOf(h) + 1
+        items(holds) { h ->
+            val i = holds.indexOf(h) + 1
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1008,7 +1074,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
                     Text(h.sym, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                     Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "สัดส่วน " + fPlain(h.weight) + " · P/E " + fNum(h.pe) + " · EMA200 " + fPct(h.emaDist),
+                        "สัดส่วน " + fPlain(h.weight) + " · P/E " + fNum(h.pe) + " · " + emaLabel(weekly, h.emaDistW != null) + " " + fPct(h.distFor(weekly)),
                         fontSize = 12.sp, color = F_MUTED
                     )
                     Text(
@@ -1017,7 +1083,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
                         fontSize = 12.sp, color = F_MUTED
                     )
                 }
-                ScoreChip(h.score)
+                ScoreChip(h.scoreFor(weekly, holdRef))
             }
         }
         item {
@@ -1030,17 +1096,17 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
 }
 
 @Composable
-private fun CountryList(parent: EtfRow, countries: List<EtfRow>, onBack: () -> Unit, onOpen: (String) -> Unit) {
+private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val regions = listOf("พัฒนาแล้ว", "ตลาดเกิดใหม่").map { reg ->
-        Pair(reg, countries.filter { it.alt == reg }.sortedByDescending { it.score ?: -1.0 })
+        Pair(reg, countries.filter { it.alt == reg }.sortedByDescending { it.scoreFor(weekly) ?: -1.0 })
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             TextButton(onBack) { Text("‹ กลับ") }
             Text(parent.sector, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
-            Text(parent.sym + " · ทางเลือก " + parent.alt + " · คะแนนรวม " + fScore(parent.score) + "/100", fontSize = 13.sp, color = F_MUTED)
+            Text(parent.sym + " · ทางเลือก " + parent.alt + " · คะแนนรวม " + fScore(parent.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_MUTED)
             Text(
-                "EMA200 " + fPct(parent.emaDist) + " · P/E " + fNum(parent.pe) + " (สหรัฐฯ " + fNum(parent.peRef) + ")",
+                emaLabel(weekly, parent.emaDistW != null) + " " + fPct(parent.distFor(weekly)) + " · P/E " + fNum(parent.pe) + " (สหรัฐฯ " + fNum(parent.peRef) + ")",
                 fontSize = 13.sp, color = F_MUTED
             )
             TextButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป 10 ของทั้งกอง " + parent.sym + " ›") }
@@ -1061,11 +1127,11 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, onBack: () -> U
                 Column(Modifier.weight(1f)) {
                     Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                     Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                    Text("EMA200 " + fPct(r.emaDist) + " · P/E " + fNum(r.pe) + " (กลาง " + fNum(r.peRef) + ")", fontSize = 12.sp, color = F_MUTED)
+                    Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · P/E " + fNum(r.pe) + " (กลาง " + fNum(r.peRef) + ")", fontSize = 12.sp, color = F_MUTED)
                     Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund), fontSize = 12.sp, color = F_MUTED)
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                 }
-                ScoreChip(r.score)
+                ScoreChip(r.scoreFor(weekly))
             }
         }
         }

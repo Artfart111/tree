@@ -124,6 +124,9 @@ def stock(sym, name, weight):
     price = c[-1] if c else None
     e = ema200(c)
     dist = price / e - 1 if price and e else None
+    wk = closes(sym, "10y", "1wk")
+    ew = ema200(wk)
+    dist_w = (price or wk[-1]) / ew - 1 if ew and (price or wk) else None
     i = info(sym)
     if price is None:
         price = num(i.get("currentPrice"))
@@ -137,7 +140,7 @@ def stock(sym, name, weight):
     growth = num(i.get("earningsGrowth"))
     f = fund_score(de, margin, growth, roe)
     return {"sym": sym, "name": name or sym, "weight": weight, "price": price, "target": target, "upside": up,
-            "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f}
+            "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w}
 
 
 def weighted(hs, key):
@@ -159,6 +162,8 @@ def etf(sym, alt, sector, other=False, intl=False, parent=""):
     price = c[-1]
     e = ema200(c)
     dist = price / e - 1 if e else None
+    ema_w = ema200(closes(sym, "10y", "1wk"))
+    dist_w = price / ema_w - 1 if ema_w else None
     i = info(sym)
     yld = num(i.get("yield"))
     exp = num(i.get("netExpenseRatio"))
@@ -183,7 +188,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent=""):
         "err": "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" if not holdings and not other else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund, "peRef": None, "factors": [],
-        "intl": intl, "parent": parent,
+        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
     }
 
 
