@@ -318,18 +318,40 @@ private fun JSONObject?.raw(k: String): Double? {
 /** FRED (US Federal Reserve data), free CSV download without a key. */
 object Fred {
     /** Daily values of a series since [from] (yyyy-MM-dd), oldest first; "." rows (holidays) are skipped. */
-    fun series(id: String, from: String): List<Double> {
-        val c = URL("https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=$from").openConnection() as HttpURLConnection
+    private const val UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+
+    private fun text(u: String): String {
+        val c = URL(u).openConnection() as HttpURLConnection
         c.connectTimeout = 15000
-        c.readTimeout = 20000
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) PortfolioTree")
+        c.readTimeout = 25000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", UA)
+        c.setRequestProperty("Accept", "text/csv,text/plain,*/*")
         try {
-            if (c.responseCode !in 200..299) throw ApiException("fred: ${c.responseCode}")
-            val lines = c.inputStream.bufferedReader().use { it.readText() }.trim().lines()
-            return lines.drop(1).mapNotNull { it.substringAfter(',', "").trim().toDoubleOrNull() }
+            if (c.responseCode !in 200..299) throw ApiException("FRED ตอบรหัส ${c.responseCode}")
+            return c.inputStream.bufferedReader().use { it.readText() }
         } finally {
             c.disconnect()
         }
+    }
+
+    /** Values since [from] (yyyy-MM-dd), oldest first; holiday rows (".") are skipped. Tries the CSV download, then the plain-text file. */
+    fun series(id: String, from: String): List<Double> {
+        val first = try {
+            text("https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=$from")
+                .trim().lines().drop(1).mapNotNull { it.substringAfter(',', "").trim().toDoubleOrNull() }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (first.isNotEmpty()) return first
+        // Fallback: whole history as "DATE  VALUE" lines after a text header.
+        val rows = text("https://fred.stlouisfed.org/data/$id.txt").lines()
+            .mapNotNull { line ->
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size == 2 && parts[0].length == 10 && parts[0][4] == '-' && parts[0] >= from) parts[1].toDoubleOrNull() else null
+            }
+        if (rows.isEmpty()) throw ApiException("FRED ไม่มีข้อมูล $id")
+        return rows
     }
 }
 
@@ -338,24 +360,32 @@ data class Macro(
     val y10: Double?, val y10Avg: Double?,
     val real: Double?,
     val dxy: Double?, val dxyAvg: Double?,
-    val btc: Double?, val btc200w: Double?, val btcHigh: Double?
+    val btc: Double?, val btc200w: Double?, val btcHigh: Double?,
+    val errors: Map<String, String> = emptyMap()
 )
 
 object MacroData {
-    private fun <T> safe(f: () -> T): T? = try { f() } catch (e: Exception) { null }
-
     fun load(): Macro {
+        val errors = HashMap<String, String>()
+        fun <T> safe(name: String, f: () -> T): T? = try {
+            f()
+        } catch (e: Exception) {
+            errors[name] = e.message ?: e.javaClass.simpleName
+            null
+        }
         // ^TNX is the 10-year Treasury yield; very old Yahoo data was quoted x10, so values above 20 are scaled down.
-        val tnx = safe { YF.series("^TNX", "5y", "1wk") }?.map { if (it > 20) it / 10 else it }
-        val from = java.time.LocalDate.now().minusDays(30).toString()
-        val real = safe { Fred.series("DFII10", from) }?.lastOrNull()
-        val dxy = safe { YF.series("DX-Y.NYB", "5y", "1wk") }
-        val btc = safe { YF.series("BTC-USD", "max", "1wk") }
+        val tnx = safe("y10") { YF.series("^TNX", "5y", "1wk") }?.map { if (it > 20) it / 10 else it }
+        val from = java.time.LocalDate.now().minusDays(45).toString()
+        val real = safe("real") { Fred.series("DFII10", from) }?.lastOrNull()
+        val dxy = safe("dxy") { YF.series("DX-Y.NYB", "5y", "1wk") }
+        // "max" makes Yahoo switch to monthly bars, so ask for 10 years of weekly bars (about 520 weeks).
+        val btc = safe("btc") { YF.series("BTC-USD", "10y", "1wk") }
         return Macro(
             tnx?.lastOrNull(), tnx?.takeIf { it.isNotEmpty() }?.average(),
             real,
             dxy?.lastOrNull(), dxy?.takeIf { it.isNotEmpty() }?.average(),
-            btc?.lastOrNull(), btc?.takeIf { it.size >= 200 }?.takeLast(200)?.average(), btc?.maxOrNull()
+            btc?.lastOrNull(), btc?.takeIf { it.size >= 200 }?.takeLast(200)?.average(), btc?.maxOrNull(),
+            errors
         )
     }
 }
@@ -412,7 +442,19 @@ object FundScore {
     private fun pctTxt(x: Double?) = x?.let { String.format(Locale.US, "%.2f%%", it) } ?: "–"
 
     /** Score parts for bitcoin, gold and bonds (EMA200 is added separately at 30%). */
-    fun factors(kind: String, m: Macro): List<Factor> {
+    fun factors(kind: String, m: Macro): List<Factor> = rawFactors(kind, m).map { f ->
+        if (f.score != null) f else {
+            val key = when {
+                f.label.contains("Yield 10") -> "y10"
+                f.label.contains("แท้จริง") -> "real"
+                f.label.contains("ดอลลาร์") -> "dxy"
+                else -> "btc"
+            }
+            f.copy(hint = f.hint + " · ดึงไม่สำเร็จ: " + (m.errors[key] ?: "ข้อมูลไม่พอ"))
+        }
+    }
+
+    private fun rawFactors(kind: String, m: Macro): List<Factor> {
         val realGold = m.real?.let { clamp01((2.5 - it) / 2.5) * 100 }
         return when (kind) {
             "bond" -> listOf(
