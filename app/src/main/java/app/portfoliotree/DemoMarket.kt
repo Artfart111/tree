@@ -111,15 +111,23 @@ internal object DemoStore {
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("demo_portfolio", Context.MODE_PRIVATE)
     private fun originalKey(mode: DemoMode, style: DemoStyle) = "${mode.name}_${style.name}"
 
-    private fun key(mode: DemoMode, style: DemoStyle) = when (style) {
-        DemoStyle.ETF -> originalKey(mode, style)
-        DemoStyle.STOCKS -> "${originalKey(mode, style)}_country_etfs"
+    private fun countryKey(mode: DemoMode) = "${originalKey(mode, DemoStyle.STOCKS)}_country_etfs"
+
+    private fun DemoRun.hasRetiredFund() = holdings.any { it.symbol == RETIRED_INDONESIA_FUND }
+
+    private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
+        if (style == DemoStyle.ETF) return originalKey(mode, style)
+        val country = countryKey(mode)
+        val previous = load(ctx, country)
+        return if (previous?.hasRetiredFund() == true) "${country}_malaysia" else country
     }
 
-    fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(mode, style))
+    fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(ctx, mode, style))
 
-    fun loadPreviousStockRun(ctx: Context, mode: DemoMode): DemoRun? =
+    fun loadPreviousStockRuns(ctx: Context, mode: DemoMode): List<DemoRun> = listOfNotNull(
+        load(ctx, countryKey(mode))?.takeIf { it.hasRetiredFund() },
         load(ctx, originalKey(mode, DemoStyle.STOCKS))
+    )
 
     private fun load(ctx: Context, key: String): DemoRun? = runCatching {
         val raw = prefs(ctx).getString(key, null) ?: return null
@@ -149,6 +157,6 @@ internal object DemoStore {
             marks.put(symbol, JSONObject().put("date", mark.date.toString()).put("price", mark.price).put("fx", mark.fx))
         }
         val data = JSONObject().put("started", run.started).put("holdings", rows).put("base", marks)
-        return prefs(ctx).edit().putString(key(mode, style), data.toString()).commit()
+        return prefs(ctx).edit().putString(key(ctx, mode, style), data.toString()).commit()
     }
 }

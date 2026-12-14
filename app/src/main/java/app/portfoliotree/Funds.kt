@@ -103,6 +103,9 @@ val FUND_INTL = listOf(
 )
 
 /** Countries inside groups 12 and 13, ranked within their own group (P/E against the countries' median). alt = region label. */
+internal const val MALAYSIA_FUND = "EWM"
+internal const val RETIRED_INDONESIA_FUND = "EIDO"
+
 val FUND_COUNTRIES = listOf(
     SectorEtf("EWJ", "พัฒนาแล้ว", "ญี่ปุ่น", parent = "VEA"),
     SectorEtf("EWU", "พัฒนาแล้ว", "อังกฤษ", parent = "VEA"),
@@ -118,7 +121,7 @@ val FUND_COUNTRIES = listOf(
     SectorEtf("EWY", "ตลาดเกิดใหม่", "เกาหลีใต้", parent = "VWO"),
     SectorEtf("EWZ", "ตลาดเกิดใหม่", "บราซิล", parent = "VWO"),
     SectorEtf("EWW", "ตลาดเกิดใหม่", "เม็กซิโก", parent = "VWO"),
-    SectorEtf("EIDO", "ตลาดเกิดใหม่", "อินโดนีเซีย", parent = "VWO"),
+    SectorEtf(MALAYSIA_FUND, "ตลาดเกิดใหม่", "มาเลเซีย", parent = "VWO"),
     SectorEtf("THD", "ตลาดเกิดใหม่", "ไทย", parent = "VWO")
 )
 
@@ -147,6 +150,9 @@ data class EtfRow(
 )
 
 data class FundScan(val rows: List<EtfRow>, val at: Long)
+
+internal fun FundScan?.needsRefresh(): Boolean =
+    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND }
 
 private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
@@ -196,7 +202,17 @@ object FundStore {
                     r.dN("emaW"), r.dN("emaDistW")
                 )
             }
-            FundScan(rows, o.optLong("at", 0L))
+            val current = if (rows.any { it.sym == RETIRED_INDONESIA_FUND }) {
+                val eligible = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND }
+                val ref = FundScore.median(eligible.filter { it.parent == "VWO" }.mapNotNull { it.pe })
+                eligible.map { row ->
+                    if (row.parent == "VWO") {
+                        val score = if (row.price == null) null else FundScore.total(FundScore.peScore(row.pe, ref), row.emaDist, row.fund)
+                        row.copy(peRef = ref, score = score)
+                    } else row
+                }
+            } else rows
+            FundScan(current, o.optLong("at", 0L))
         }
     } catch (e: Exception) {
         null
@@ -840,8 +856,7 @@ fun FundsRoot(ctx: Context) {
     }
 
     LaunchedEffect(Unit) {
-        val s = scan
-        if (s == null || System.currentTimeMillis() - s.at > 6 * 3_600_000L) run()
+        if (scan.needsRefresh()) run()
     }
 
     val all = scan?.rows ?: emptyList()
