@@ -1,0 +1,234 @@
+package app.portfoliotree
+
+import java.time.LocalDate
+import kotlin.math.abs
+
+internal enum class DemoGroup(val label: String) {
+    GROWTH("หุ้น Growth"), CORE("หุ้นกระจายกลุ่ม"), DEFENSIVE("หุ้น Defensive"),
+    BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์")
+}
+
+internal enum class DemoMode(val label: String, val weights: List<Int>) {
+    AGGRESSIVE("Aggressive", listOf(50, 20, 10, 10, 3, 4, 3)),
+    HYBRID("Hybrid", listOf(30, 20, 20, 15, 8, 5, 2)),
+    DEFENSIVE("Defensive", listOf(10, 15, 25, 25, 15, 8, 2))
+}
+
+internal enum class DemoStyle(val label: String) { ETF("ETF"), STOCKS("หุ้นท็อป 3") }
+
+internal const val DEMO_CASH = "USD"
+internal val demoRegions = listOf("VOO", "VGK", "EWJ", "VWO")
+private val demoEquityGroups = mapOf(
+    DemoGroup.GROWTH to listOf("XLK", "XLC", "XLY"),
+    DemoGroup.CORE to listOf("XLE", "XLF", "XLI", "XLB", "XLRE", "VEA", "VWO"),
+    DemoGroup.DEFENSIVE to listOf("XLP", "XLV", "XLU")
+)
+
+internal data class DemoHolding(
+    val symbol: String, val name: String, val group: DemoGroup, val weight: Double,
+    val sector: String = "", val score: Double? = null
+)
+
+internal data class DemoPortfolio(val holdings: List<DemoHolding>, val unfilled: List<String>)
+
+internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    val rows = scan?.rows.orEmpty().associateBy { it.sym }
+    val catalog = FUND_ALL.associateBy { it.sym }
+    val holdings = mutableListOf<DemoHolding>()
+    val unfilled = mutableListOf<String>()
+    var waitingCash = 0.0
+    for ((group, percent) in DemoGroup.entries.zip(mode.weights)) {
+        val total = percent / 100.0
+        val sectors = demoEquityGroups[group]
+        if (sectors != null) {
+            val strength = sectors.associateWith { 1.0 + (rows[it]?.scoreFor(weekly)?.takeIf(Double::isFinite) ?: 50.0).coerceIn(0.0, 100.0) / 100.0 }
+            val strengthSum = strength.values.sum()
+            for (symbol in sectors) {
+                val sector = catalog.getValue(symbol).sector
+                val row = rows[symbol]
+                val weight = total * strength.getValue(symbol) / strengthSum
+                if (style == DemoStyle.ETF) {
+                    holdings += DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
+                } else {
+                    val ref = FundScore.median(row?.holdings.orEmpty().mapNotNull { it.pe })
+                    val top = row?.holdings.orEmpty().distinctBy { it.sym }
+                        .mapNotNull { stock ->
+                            val score = stock.scoreFor(weekly, ref) ?: return@mapNotNull null
+                            if (stock.sym.isBlank() || !score.isFinite()) null else stock to score
+                        }
+                        .sortedWith(compareByDescending<Pair<StockRow, Double>> { it.second }.thenBy { it.first.sym })
+                        .take(3)
+                    if (top.isEmpty()) {
+                        waitingCash += weight
+                        unfilled += sector
+                    } else {
+                        top.forEach { (stock, score) ->
+                            holdings += DemoHolding(stock.sym, stock.name, group, weight / top.size, sector, score)
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        when (group) {
+            DemoGroup.BONDS -> {
+                val candidates = listOf("BND", "TLT")
+                val symbol = candidates.maxBy { rows[it]?.scoreFor(weekly) ?: -1.0 }
+                holdings += DemoHolding(symbol, catalog.getValue(symbol).sector, group, total, score = rows[symbol]?.scoreFor(weekly))
+            }
+            DemoGroup.GOLD -> holdings += DemoHolding("GLD", "SPDR Gold Shares", group, total)
+            DemoGroup.BITCOIN -> holdings += DemoHolding("IBIT", "iShares Bitcoin Trust", group, total)
+            DemoGroup.CASH -> holdings += DemoHolding(DEMO_CASH, group.label, group, total)
+            else -> Unit
+        }
+    }
+    if (waitingCash > 0.0) holdings += DemoHolding(DEMO_CASH, "เงินสดรอข้อมูลหุ้น", DemoGroup.CASH, waitingCash)
+    return DemoPortfolio(holdings, unfilled)
+}
+
+internal enum class DemoSignal(val label: String) { UP("บวก"), FLAT("กลาง"), DOWN("ลบ"), MISSING("ข้อมูลไม่ครบ") }
+internal data class DemoReading(val signal: DemoSignal, val detail: String)
+internal data class DemoRegime(
+    val mode: DemoMode?, val candidate: DemoMode?, val date: LocalDate?, val readings: List<DemoReading>
+)
+
+internal data class DemoChart(
+    val closes: Map<LocalDate, Double>,
+    val quoteDay: LocalDate,
+    val quote: Double,
+    val currency: String,
+    val splits: Map<LocalDate, Double> = emptyMap()
+) {
+    fun onOrBefore(day: LocalDate): Double? {
+        val match = closes.keys.lastOrNull { it <= day } ?: return null
+        return closes[match]?.takeIf { match >= day.minusDays(7) }
+    }
+}
+
+internal fun demoModeFor(signals: List<DemoSignal>): DemoMode? {
+    if (signals.size != 4 || DemoSignal.MISSING in signals) return null
+    val trend = signals[0]
+    val volatility = signals[2]
+    return when {
+        signals.count { it == DemoSignal.DOWN } >= 3 ||
+            (trend == DemoSignal.DOWN && volatility == DemoSignal.DOWN) -> DemoMode.DEFENSIVE
+        signals.count { it == DemoSignal.UP } >= 3 && volatility != DemoSignal.DOWN -> DemoMode.AGGRESSIVE
+        else -> DemoMode.HYBRID
+    }
+}
+
+internal fun demoRegime(
+    charts: Map<String, DemoChart>, realYields: Map<LocalDate, Double>, cutoff: LocalDate
+): DemoRegime {
+    fun samples(symbol: String, day: LocalDate, count: Int): List<Double> {
+        val values = charts[symbol]?.closes.orEmpty().entries.filter { it.key <= day }
+        if (values.lastOrNull()?.key?.let { it >= day.minusDays(5) } != true) return emptyList()
+        return values.takeLast(count).map { it.value }
+    }
+    fun readings(day: LocalDate): List<DemoReading> {
+        fun breadth(symbols: List<String>, window: Int, upper: Int, lower: Int, label: String): DemoReading {
+            val series = symbols.map { samples(it, day, window) }
+            if (series.any { it.size < window }) return DemoReading(DemoSignal.MISSING, label)
+            val above = series.count { it.last() > it.average() }
+            val signal = if (above >= upper) DemoSignal.UP else if (above <= lower) DemoSignal.DOWN else DemoSignal.FLAT
+            return DemoReading(signal, "$label · $above/${symbols.size} เหนือเส้นเฉลี่ย $window วัน")
+        }
+
+        val trend = breadth(demoRegions, 200, 3, 1, "ตลาดโลก")
+        val sectors = breadth(FUND_SECTORS.map { it.sym }, 50, 7, 4, "ความกว้างของตลาดสหรัฐฯ")
+        val vix = samples("^VIX", day, 61)
+        val volatility = if (vix.size < 61) DemoReading(DemoSignal.MISSING, "ความผันผวน VIX") else {
+            val latest = vix.last()
+            val reference = vix.dropLast(1).average()
+            val signal = when {
+                latest >= 30.0 || (latest >= 22.0 && latest >= reference * 1.2) -> DemoSignal.DOWN
+                latest <= 20.0 && latest <= reference -> DemoSignal.UP
+                else -> DemoSignal.FLAT
+            }
+            DemoReading(signal, "VIX ${fmtDemoNumber(latest)} · เฉลี่ย 60 วัน ${fmtDemoNumber(reference)}")
+        }
+        val real = realYields.entries.filter { it.key <= day }.takeLast(6)
+        val rate = if (real.size < 6 || real.last().key < day.minusDays(7)) {
+            DemoReading(DemoSignal.MISSING, "ดอกเบี้ยแท้จริงสหรัฐฯ 10 ปี")
+        } else {
+            val delta = (real.last().value - real.first().value) * 100
+            val signal = when {
+                delta <= -5.0 + 1e-8 -> DemoSignal.UP
+                delta >= 5.0 - 1e-8 -> DemoSignal.DOWN
+                else -> DemoSignal.FLAT
+            }
+            DemoReading(signal, "ดอกเบี้ยแท้จริง 10 ปี · 5 วัน ${fmtDemoNumber(delta)} bps")
+        }
+        return listOf(trend, sectors, volatility, rate)
+    }
+
+    val days = charts["VOO"]?.closes.orEmpty().keys.filter { it <= cutoff }.takeLast(30)
+    val day = days.lastOrNull()?.takeIf { it >= cutoff.minusDays(6) }
+        ?: return DemoRegime(null, null, null, emptyList())
+    var confirmed: DemoMode? = null
+    var previous: DemoMode? = null
+    var current = emptyList<DemoReading>()
+    for (date in days) {
+        current = readings(date)
+        val candidate = demoModeFor(current.map { it.signal })
+        if (candidate != null && candidate == previous) confirmed = candidate
+        previous = candidate
+    }
+    return DemoRegime(confirmed.takeIf { previous != null }, previous, day, current)
+}
+
+internal data class DemoMark(val date: LocalDate, val price: Double, val fx: Double)
+
+internal data class DemoPrices(val charts: Map<String, DemoChart>, val fx: Map<String, DemoChart>) {
+    fun mark(symbol: String, reference: LocalDate, historical: Boolean): DemoMark? {
+        if (symbol == DEMO_CASH) return DemoMark(reference, 1.0, 1.0)
+        val chart = charts[symbol] ?: return null
+        val date = if (historical) reference else chart.quoteDay.takeIf { abs(it.toEpochDay() - reference.toEpochDay()) <= 7 } ?: return null
+        val price = if (historical) chart.onOrBefore(date) ?: return null else chart.quote
+        if (chart.currency == "USD") return DemoMark(date, price, 1.0)
+        val rateChart = fx[chart.currency] ?: return null
+        val rate = if (historical || rateChart.quoteDay > date) {
+            rateChart.onOrBefore(date) ?: return null
+        } else if (rateChart.quoteDay >= date.minusDays(7)) rateChart.quote else return null
+        return DemoMark(date, price, rate)
+    }
+}
+
+internal data class DemoPeriod(val from: LocalDate, val to: LocalDate, val value: Double?)
+
+internal fun demoHistorical(
+    portfolio: DemoPortfolio, prices: DemoPrices, months: Int, end: LocalDate
+): DemoPeriod {
+    val start = end.minusMonths(months.toLong())
+    val change = demoReturn(portfolio.holdings) { symbol ->
+        val before = prices.mark(symbol, start, historical = true) ?: return@demoReturn null
+        val after = prices.mark(symbol, end, historical = true) ?: return@demoReturn null
+        (after.price * after.fx) / (before.price * before.fx)
+    }
+    return DemoPeriod(start, end, change)
+}
+
+internal data class DemoRun(val started: Long, val holdings: List<DemoHolding>, val base: Map<String, DemoMark>)
+
+internal fun DemoRun.change(prices: DemoPrices, now: LocalDate): Double? =
+    demoReturn(holdings) { symbol ->
+        val before = base[symbol] ?: return@demoReturn null
+        val after = prices.mark(symbol, now, historical = false) ?: return@demoReturn null
+        if (after.date < before.date) return@demoReturn null
+        // Yahoo's historical closes are split-adjusted; the saved starting quote was as traded.
+        val split = prices.charts[symbol]?.splits.orEmpty().filterKeys { it > before.date && it <= after.date }
+            .values.fold(1.0) { total, ratio -> total * ratio }
+        (after.price * after.fx * split) / (before.price * before.fx)
+    }
+
+private inline fun demoReturn(holdings: List<DemoHolding>, ratio: (String) -> Double?): Double? {
+    if (holdings.isEmpty()) return null
+    var value = 0.0
+    for ((symbol, positions) in holdings.groupBy { it.symbol }) {
+        val change = ratio(symbol)?.takeIf { it.isFinite() && it > 0 } ?: return null
+        value += positions.sumOf { it.weight } * (change - 1.0)
+    }
+    return value
+}
+
+internal fun fmtDemoNumber(value: Double): String = String.format(java.util.Locale.US, "%.1f", value)

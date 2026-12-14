@@ -434,6 +434,10 @@ fun Root(vm: PTViewModel) {
                     Text(if (showUi) "🙈 ซ่อน" else "👁 แสดงเมนู", maxLines = 1, fontSize = 13.sp)
                 }
             }
+            if (showUi) FilledTonalButton(
+                onClick = { ctx.startActivity(Intent(ctx, DemoActivity::class.java)) },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("เดโมเทรด") }
             if (showUi) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button({ vm.sheet = Sheet.Search }, Modifier.weight(1f)) { Text("＋ เพิ่ม", maxLines = 1) }
                 Button({ vm.sheet = Sheet.Buy(null) }, Modifier.weight(1f)) { Text("💧 รดน้ำ", maxLines = 1) }

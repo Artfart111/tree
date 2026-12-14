@@ -32,6 +32,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".DemoActivity"
+            android:exported="false"
+            android:label="เดโมเทรด" />
+
         <receiver
             android:name=".TreeWidgetReceiver"
             android:exported="true">
