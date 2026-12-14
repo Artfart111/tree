@@ -335,8 +335,8 @@ object Fred {
 
     private fun text(u: String): String {
         val c = URL(u).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000
-        c.readTimeout = 25000
+        c.connectTimeout = 20000
+        c.readTimeout = 60000
         c.instanceFollowRedirects = true
         c.setRequestProperty("User-Agent", UA)
         c.setRequestProperty("Accept", "text/csv,text/plain,*/*")
@@ -389,7 +389,8 @@ object MacroData {
         // ^TNX is the 10-year Treasury yield; very old Yahoo data was quoted x10, so values above 20 are scaled down.
         val tnx = safe("y10") { YF.series("^TNX", "5y", "1wk") }?.map { if (it > 20) it / 10 else it }
         val from = java.time.LocalDate.now().minusDays(45).toString()
-        val real = safe("real") { Fred.series("DFII10", from) }?.lastOrNull()
+        // FRED is sometimes slow: try twice before giving up.
+        val real = (safe("real") { Fred.series("DFII10", from) } ?: safe("real") { Fred.series("DFII10", from) })?.lastOrNull()
         val dxy = safe("dxy") { YF.series("DX-Y.NYB", "5y", "1wk") }
         // "max" makes Yahoo switch to monthly bars, so ask for 10 years of weekly bars (about 520 weeks).
         val btc = safe("btc") { YF.series("BTC-USD", "10y", "1wk") }
@@ -610,6 +611,19 @@ object FundScanner {
         return if (sw > 0) sv / sw else null
     }
 
+    /** Fund P/E as a weighted harmonic mean (how index providers do it), so one huge P/E cannot dominate. */
+    private fun peAgg(hs: List<StockRow>): Double? {
+        var sw = 0.0
+        var sinv = 0.0
+        for (h in hs) {
+            val pe = h.pe ?: continue
+            if (pe <= 0) continue
+            val w = if (h.weight > 0) h.weight else 1.0
+            sw += w; sinv += w / pe
+        }
+        return if (sinv > 0) sw / sinv else null
+    }
+
     private suspend fun etf(s: SectorEtf): EtfRow {
         val cl = YF.closes(s.sym)
         val price = cl.last()
@@ -646,7 +660,7 @@ object FundScanner {
             .sortedByDescending { it.score ?: -1.0 }
         return EtfRow(
             s.sym, s.alt, s.sector, price, ema, dist, up,
-            weighted(holdings) { it.pe }, weighted(holdings) { it.roe }, yld, expense,
+            peAgg(holdings), weighted(holdings) { it.roe }, yld, expense,
             FundScore.total(null, dist, fund), sorted,
             if (holdings.isEmpty() && !s.other) "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" else null,
             s.other,

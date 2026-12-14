@@ -143,6 +143,19 @@ def stock(sym, name, weight):
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w}
 
 
+def pe_agg(hs):
+    """Fund P/E the way index providers compute it: weighted harmonic mean, so one huge P/E cannot dominate."""
+    sw = sinv = 0.0
+    for h in hs:
+        pe = h.get("pe")
+        if pe is None or pe <= 0:
+            continue
+        w = h["weight"] if h["weight"] > 0 else 1.0
+        sw += w
+        sinv += w / pe
+    return sw / sinv if sinv > 0 else None
+
+
 def weighted(hs, key):
     sw = sv = 0.0
     for h in hs:
@@ -183,7 +196,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent=""):
     fund = weighted(holdings, "fund")
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
-        "upside": weighted(holdings, "upside"), "pe": weighted(holdings, "pe"), "roe": weighted(holdings, "roe"),
+        "upside": weighted(holdings, "upside"), "pe": pe_agg(holdings), "roe": weighted(holdings, "roe"),
         "yld": yld, "expense": exp, "score": total(None, dist, fund), "holdings": holdings,
         "err": "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" if not holdings and not other else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
@@ -193,16 +206,24 @@ def etf(sym, alt, sector, other=False, intl=False, parent=""):
 
 
 def fred(series_id):
+    """Latest value of a FRED series. FRED is sometimes slow, so retry with a long timeout."""
     start = (date.today() - timedelta(days=45)).isoformat()
-    req = urllib.request.Request(
-        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}",
-        headers={"User-Agent": "Mozilla/5.0"})
-    text = urllib.request.urlopen(req, timeout=30).read().decode()
-    vals = [num(line.split(",", 1)[1]) for line in text.strip().splitlines()[1:] if "," in line]
-    vals = [v for v in vals if v is not None]
-    if not vals:
-        raise RuntimeError("FRED ไม่มีข้อมูล")
-    return vals[-1]
+    last_err = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(
+                f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start}",
+                headers={"User-Agent": "Mozilla/5.0"})
+            text = urllib.request.urlopen(req, timeout=90).read().decode()
+            vals = [num(line.split(",", 1)[1]) for line in text.strip().splitlines()[1:] if "," in line]
+            vals = [v for v in vals if v is not None]
+            if vals:
+                return vals[-1]
+            last_err = RuntimeError("FRED ไม่มีข้อมูล")
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+        time.sleep(10 * (attempt + 1))
+    raise last_err
 
 
 def pct(x):
