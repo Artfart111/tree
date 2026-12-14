@@ -21,6 +21,17 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".FundsActivity"
+            android:exported="true"
+            android:label="สแกนกองทุน"
+            android:taskAffinity="app.portfoliotree.funds">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".TreeWidgetReceiver"
             android:exported="true">

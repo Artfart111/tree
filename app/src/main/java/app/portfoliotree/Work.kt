@@ -24,6 +24,7 @@ class PortfolioApp : Application() {
         AlphaVantage.init(this)
         val req = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, req)
+        FundScanner.schedule(this)
     }
 }
 

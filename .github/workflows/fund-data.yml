@@ -1,0 +1,38 @@
+name: Fund data
+
+# Scans all funds every 12 hours and publishes funds.json on the fund-data branch,
+# so the app opens with ready-made data instead of scanning Yahoo Finance on the phone.
+on:
+  schedule:
+    - cron: '17 1,13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install yfinance
+        run: pip install yfinance
+
+      - name: Scan funds
+        run: python scripts/fund_scan.py
+
+      - name: Publish to the fund-data branch
+        run: |
+          mkdir out && mv funds.json out/ && cd out
+          git init -q -b fund-data
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add funds.json
+          git commit -qm "Fund data $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" fund-data
