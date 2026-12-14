@@ -109,10 +109,20 @@ internal object DemoMarket {
 
 internal object DemoStore {
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("demo_portfolio", Context.MODE_PRIVATE)
-    private fun key(mode: DemoMode, style: DemoStyle) = "${mode.name}_${style.name}"
+    private fun originalKey(mode: DemoMode, style: DemoStyle) = "${mode.name}_${style.name}"
 
-    fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = runCatching {
-        val raw = prefs(ctx).getString(key(mode, style), null) ?: return null
+    private fun key(mode: DemoMode, style: DemoStyle) = when (style) {
+        DemoStyle.ETF -> originalKey(mode, style)
+        DemoStyle.STOCKS -> "${originalKey(mode, style)}_country_etfs"
+    }
+
+    fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(mode, style))
+
+    fun loadPreviousStockRun(ctx: Context, mode: DemoMode): DemoRun? =
+        load(ctx, originalKey(mode, DemoStyle.STOCKS))
+
+    private fun load(ctx: Context, key: String): DemoRun? = runCatching {
+        val raw = prefs(ctx).getString(key, null) ?: return null
         val data = JSONObject(raw)
         val rows = data.getJSONArray("holdings")
         val marks = data.getJSONObject("base")

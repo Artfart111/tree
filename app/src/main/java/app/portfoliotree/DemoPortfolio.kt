@@ -49,6 +49,20 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                 val weight = total * strength.getValue(symbol) / strengthSum
                 if (style == DemoStyle.ETF) {
                     holdings += DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
+                } else if (catalog.getValue(symbol).intl) {
+                    val bestCountry = FUND_COUNTRIES.asSequence()
+                        .filter { it.parent == symbol }
+                        .mapNotNull { fund ->
+                            val score = rows[fund.sym]?.scoreFor(weekly)?.takeIf(Double::isFinite)
+                            score?.let { fund to it }
+                        }
+                        .maxByOrNull { it.second }
+                    holdings += if (bestCountry != null) {
+                        val (fund, score) = bestCountry
+                        DemoHolding(fund.sym, fund.sector, group, weight, sector, score)
+                    } else {
+                        DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
+                    }
                 } else {
                     val ref = FundScore.median(row?.holdings.orEmpty().mapNotNull { it.pe })
                     val top = row?.holdings.orEmpty().distinctBy { it.sym }

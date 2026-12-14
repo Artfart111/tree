@@ -105,6 +105,10 @@ private fun DemoScreen(activity: DemoActivity) {
     val weekly = FundStore.weekly(activity)
     val mode = picked ?: regime?.mode ?: DemoMode.HYBRID
     var run by remember(mode, style) { mutableStateOf(DemoStore.load(activity, mode, style)) }
+    var showPreviousRun by rememberSaveable(mode, style) { mutableStateOf(false) }
+    val previousRun = remember(mode, style) {
+        if (style == DemoStyle.STOCKS) DemoStore.loadPreviousStockRun(activity, mode) else null
+    }
     var actionMessage by remember(mode, style) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(lifecycle) {
@@ -134,8 +138,9 @@ private fun DemoScreen(activity: DemoActivity) {
         DemoMode.entries.associateWith { demoPortfolio(it, style, scan, weekly) }
     }
     val portfolio = portfolios.getValue(mode)
-    val symbols = remember(portfolios, run) {
-        (portfolios.values.flatMap { it.holdings } + run?.holdings.orEmpty())
+    val shownPreviousRun = previousRun.takeIf { showPreviousRun }
+    val symbols = remember(portfolios, run, shownPreviousRun) {
+        (portfolios.values.flatMap { it.holdings } + run?.holdings.orEmpty() + shownPreviousRun?.holdings.orEmpty())
             .map { it.symbol }.filterNot { it == DEMO_CASH }.distinct().sorted()
     }
     var prices by remember(symbols) { mutableStateOf<DemoPrices?>(null) }
@@ -245,6 +250,10 @@ private fun DemoScreen(activity: DemoActivity) {
                 }
             }
             Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (style == DemoStyle.STOCKS) {
+                Text("สหรัฐฯ ใช้หุ้นท็อป 3 ต่อเซกเตอร์ · นอกสหรัฐฯ ใช้ ETF ประเทศคะแนนสูงสุดกลุ่มละ 1 กอง ถ้ายังไม่มีคะแนนรายประเทศจะใช้ VEA หรือ VWO",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (scanBusy) Text(scanStatus ?: "กำลังโหลดคะแนนสินทรัพย์", style = MaterialTheme.typography.bodySmall)
             else if (scan == null && scanStatus != null) Text(scanStatus.orEmpty(), style = MaterialTheme.typography.bodySmall)
             if (portfolio.unfilled.isNotEmpty()) {
@@ -293,6 +302,20 @@ private fun DemoScreen(activity: DemoActivity) {
                             Text(if (showRunHoldings) "ซ่อนรายการตอนเริ่มเดโม" else "ดูรายการตอนเริ่มเดโม")
                         }
                         if (showRunHoldings) currentRun.holdings.forEach { DemoHoldingRow(it) }
+                    }
+                    if (previousRun != null) {
+                        TextButton(onClick = { showPreviousRun = !showPreviousRun }, contentPadding = PaddingValues(0.dp)) {
+                            Text(if (showPreviousRun) "ซ่อนเดโมก่อนอัปเดต" else "ดูเดโมก่อนอัปเดต")
+                        }
+                        shownPreviousRun?.let { prior ->
+                            val began = Instant.ofEpochMilli(prior.started).atZone(ZoneId.systemDefault())
+                            Text("เริ่ม ${began.format(DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm"))}",
+                                style = MaterialTheme.typography.bodySmall)
+                            val priorResult = latestPrices?.let { prior.change(it, now) }
+                            if (priorResult == null) Text(if (priceBusy) "กำลังอัปเดตราคา" else "ราคาอัปเดตไม่ครบ")
+                            else DemoValue(priorResult)
+                            prior.holdings.forEach { DemoHoldingRow(it) }
+                        }
                     }
                     actionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
