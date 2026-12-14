@@ -94,27 +94,30 @@ val FUND_OTHERS = listOf(
     SectorEtf("BND", "AGG", "พันธบัตรรวมสหรัฐฯ", true, "bond")
 )
 
-/** Group 12: world stocks outside the US, ranked with the 11 sectors (P/E against the US sector median). */
-val FUND_INTL = listOf(SectorEtf("VXUS", "ACWX", "หุ้นโลก (นอกสหรัฐฯ)", intl = true))
+/** Groups 12 and 13: stocks outside the US, ranked with the 11 sectors (P/E against the US sector median). */
+val FUND_INTL = listOf(
+    SectorEtf("VEA", "EFA", "หุ้นประเทศพัฒนาแล้ว", intl = true),
+    SectorEtf("VWO", "IEMG", "หุ้นตลาดเกิดใหม่", intl = true)
+)
 
-/** Countries inside group 12, ranked among themselves (P/E against the countries' median). alt = region label. */
+/** Countries inside groups 12 and 13, ranked within their own group (P/E against the countries' median). alt = region label. */
 val FUND_COUNTRIES = listOf(
-    SectorEtf("EWJ", "พัฒนาแล้ว", "ญี่ปุ่น", parent = "VXUS"),
-    SectorEtf("EWU", "พัฒนาแล้ว", "อังกฤษ", parent = "VXUS"),
-    SectorEtf("EWC", "พัฒนาแล้ว", "แคนาดา", parent = "VXUS"),
-    SectorEtf("EWG", "พัฒนาแล้ว", "เยอรมนี", parent = "VXUS"),
-    SectorEtf("EWQ", "พัฒนาแล้ว", "ฝรั่งเศส", parent = "VXUS"),
-    SectorEtf("EWL", "พัฒนาแล้ว", "สวิตเซอร์แลนด์", parent = "VXUS"),
-    SectorEtf("EWA", "พัฒนาแล้ว", "ออสเตรเลีย", parent = "VXUS"),
-    SectorEtf("EWS", "พัฒนาแล้ว", "สิงคโปร์", parent = "VXUS"),
-    SectorEtf("MCHI", "ตลาดเกิดใหม่", "จีน", parent = "VXUS"),
-    SectorEtf("INDA", "ตลาดเกิดใหม่", "อินเดีย", parent = "VXUS"),
-    SectorEtf("EWT", "ตลาดเกิดใหม่", "ไต้หวัน", parent = "VXUS"),
-    SectorEtf("EWY", "ตลาดเกิดใหม่", "เกาหลีใต้", parent = "VXUS"),
-    SectorEtf("EWZ", "ตลาดเกิดใหม่", "บราซิล", parent = "VXUS"),
-    SectorEtf("EWW", "ตลาดเกิดใหม่", "เม็กซิโก", parent = "VXUS"),
-    SectorEtf("EIDO", "ตลาดเกิดใหม่", "อินโดนีเซีย", parent = "VXUS"),
-    SectorEtf("THD", "ตลาดเกิดใหม่", "ไทย", parent = "VXUS")
+    SectorEtf("EWJ", "พัฒนาแล้ว", "ญี่ปุ่น", parent = "VEA"),
+    SectorEtf("EWU", "พัฒนาแล้ว", "อังกฤษ", parent = "VEA"),
+    SectorEtf("EWC", "พัฒนาแล้ว", "แคนาดา", parent = "VEA"),
+    SectorEtf("EWG", "พัฒนาแล้ว", "เยอรมนี", parent = "VEA"),
+    SectorEtf("EWQ", "พัฒนาแล้ว", "ฝรั่งเศส", parent = "VEA"),
+    SectorEtf("EWL", "พัฒนาแล้ว", "สวิตเซอร์แลนด์", parent = "VEA"),
+    SectorEtf("EWA", "พัฒนาแล้ว", "ออสเตรเลีย", parent = "VEA"),
+    SectorEtf("EWS", "พัฒนาแล้ว", "สิงคโปร์", parent = "VEA"),
+    SectorEtf("MCHI", "ตลาดเกิดใหม่", "จีน", parent = "VWO"),
+    SectorEtf("INDA", "ตลาดเกิดใหม่", "อินเดีย", parent = "VWO"),
+    SectorEtf("EWT", "ตลาดเกิดใหม่", "ไต้หวัน", parent = "VWO"),
+    SectorEtf("EWY", "ตลาดเกิดใหม่", "เกาหลีใต้", parent = "VWO"),
+    SectorEtf("EWZ", "ตลาดเกิดใหม่", "บราซิล", parent = "VWO"),
+    SectorEtf("EWW", "ตลาดเกิดใหม่", "เม็กซิโก", parent = "VWO"),
+    SectorEtf("EIDO", "ตลาดเกิดใหม่", "อินโดนีเซีย", parent = "VWO"),
+    SectorEtf("THD", "ตลาดเกิดใหม่", "ไทย", parent = "VWO")
 )
 
 val FUND_ALL = FUND_SECTORS + FUND_INTL + FUND_COUNTRIES + FUND_OTHERS
@@ -587,7 +590,9 @@ object FundScanner {
             if (fails == FUND_ALL.size) return@withContext "เชื่อมต่อ Yahoo Finance ไม่ได้ ลองใหม่เมื่อมีอินเทอร์เน็ต"
             // Sector P/E is judged against the median of all 11 sectors, so it needs every sector first.
             val secRef = FundScore.median(out.filter { !it.other && !it.intl && it.parent.isEmpty() }.mapNotNull { it.pe })
-            val ctryRef = FundScore.median(out.filter { it.parent.isNotEmpty() }.mapNotNull { it.pe })
+            // Developed and emerging countries are judged against their own region's median P/E.
+            val ctryRef = out.filter { it.parent.isNotEmpty() }.groupBy { it.alt }
+                .mapValues { (_, v) -> FundScore.median(v.mapNotNull { it.pe }) }
             progress("กำลังดึงดอกเบี้ย ดอลลาร์ และบิตคอยน์")
             val macro = MacroData.load()
             val kinds = FUND_OTHERS.associate { it.sym to it.kind }
@@ -596,7 +601,7 @@ object FundScanner {
                     val fs = FundScore.factors(kinds[row.sym] ?: "", macro)
                     row.copy(factors = fs, score = FundScore.otherTotal(fs, row.emaDist))
                 } else {
-                    val ref = if (row.parent.isNotEmpty()) ctryRef else secRef
+                    val ref = if (row.parent.isNotEmpty()) ctryRef[row.alt] else secRef
                     row.copy(peRef = ref, score = FundScore.total(FundScore.peScore(row.pe, ref), row.emaDist, row.fund))
                 }
             }
@@ -691,7 +696,7 @@ fun FundsRoot(ctx: Context) {
     val picked = open?.let { sym -> all.firstOrNull { it.sym == sym } }
     val parentRow = country?.let { sym -> all.firstOrNull { it.sym == sym } }
     if (picked != null) {
-        val group = all.filter { it.other == picked.other && it.parent == picked.parent }
+        val group = all.filter { it.other == picked.other && it.parent == picked.parent && (picked.parent.isEmpty() || it.alt == picked.alt) }
         BackHandler { open = null }
         FundDetail(picked, group.indexOf(picked) + 1, group.size) { open = null }
     } else if (parentRow != null) {
@@ -903,7 +908,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
                 MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) })
             } else {
                 SectionHead("ตัวชี้วัด", "เฉลี่ยถ่วงน้ำหนักหุ้นท็อป 10")
-                MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent.isNotEmpty()) "P/E กลางของ 16 ประเทศ" else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), "ต่ำกว่านี้ = ถูกกว่า", it) })
+                MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent.isNotEmpty()) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), "ต่ำกว่านี้ = ถูกกว่า", it) })
                 MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
                 MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.score), "P/E 35 · พื้นฐาน 35 · EMA 30", it) })
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
@@ -948,7 +953,9 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, onBack: () -> Unit) {
 
 @Composable
 private fun CountryList(parent: EtfRow, countries: List<EtfRow>, onBack: () -> Unit, onOpen: (String) -> Unit) {
-    val rows = countries.sortedByDescending { it.score ?: -1.0 }
+    val regions = listOf("พัฒนาแล้ว", "ตลาดเกิดใหม่").map { reg ->
+        Pair(reg, countries.filter { it.alt == reg }.sortedByDescending { it.score ?: -1.0 })
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             TextButton(onBack) { Text("‹ กลับ") }
@@ -959,8 +966,11 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, onBack: () -> U
                 fontSize = 13.sp, color = F_MUTED
             )
             TextButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป 10 ของทั้งกอง " + parent.sym + " ›") }
-            SectionHead("จัดอันดับประเทศ", "คะแนนรวม มาก → น้อย")
-            if (rows.isEmpty()) Text("ยังไม่มีข้อมูลประเทศ แตะรีเฟรชในหน้าหลัก", fontSize = 13.sp, color = F_MUTED)
+            if (countries.isEmpty()) Text("ยังไม่มีข้อมูลประเทศ แตะรีเฟรชในหน้าหลัก", fontSize = 13.sp, color = F_MUTED)
+        }
+        regions.forEach { (reg, rows) ->
+        if (rows.isNotEmpty()) item(key = "head-$reg") {
+            SectionHead(if (reg == "พัฒนาแล้ว") "ประเทศพัฒนาแล้ว" else "ตลาดเกิดใหม่", "คะแนนรวม มาก → น้อย")
         }
         items(rows, key = { it.sym }) { r ->
             val rank = rows.indexOf(r) + 1
@@ -980,9 +990,10 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, onBack: () -> U
                 ScoreChip(r.score)
             }
         }
+        }
         item {
             Text(
-                "แต่ละประเทศใช้ ETF ของ iShares ตัวแทน คะแนนแบบเดียวกับกลุ่มอุตสาหกรรม แต่ P/E เทียบกับค่ากลางของ 16 ประเทศ " +
+                "แต่ละประเทศใช้ ETF ของ iShares ตัวแทน คะแนนแบบเดียวกับกลุ่มอุตสาหกรรม แต่ P/E เทียบกับค่ากลางของประเทศในกลุ่มเดียวกัน " +
                     "หุ้นนอกสหรัฐฯ บางตัว Yahoo มีข้อมูลงบไม่ครบ ช่องที่ไม่มีข้อมูลจะเป็นขีด ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
