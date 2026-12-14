@@ -222,18 +222,29 @@ internal fun demoHistorical(
     return DemoPeriod(start, end, change)
 }
 
-internal data class DemoRun(val started: Long, val holdings: List<DemoHolding>, val base: Map<String, DemoMark>)
+internal data class DemoRun(
+    val started: Long,
+    val holdings: List<DemoHolding>,
+    val base: Map<String, DemoMark>,
+    val capitalThb: Double? = null
+)
 
 internal fun DemoRun.change(prices: DemoPrices, now: LocalDate): Double? =
-    demoReturn(holdings) { symbol ->
-        val before = base[symbol] ?: return@demoReturn null
-        val after = prices.mark(symbol, now, historical = false) ?: return@demoReturn null
-        if (after.date < before.date) return@demoReturn null
-        // Yahoo's historical closes are split-adjusted; the saved starting quote was as traded.
-        val split = prices.charts[symbol]?.splits.orEmpty().filterKeys { it > before.date && it <= after.date }
-            .values.fold(1.0) { total, ratio -> total * ratio }
-        (after.price * after.fx * split) / (before.price * before.fx)
-    }
+    demoReturn(holdings) { symbol -> liveRatio(symbol, prices, now) }
+
+internal fun DemoRun.holdingChange(symbol: String, prices: DemoPrices, now: LocalDate): Double? =
+    liveRatio(symbol, prices, now)?.minus(1.0)
+
+private fun DemoRun.liveRatio(symbol: String, prices: DemoPrices, now: LocalDate): Double? {
+    val before = base[symbol] ?: return null
+    val after = prices.mark(symbol, now, historical = false) ?: return null
+    if (after.date < before.date) return null
+    // The saved starting quote was as traded. Apply any splits since that quote.
+    val split = prices.charts[symbol]?.splits.orEmpty().filterKeys { it > before.date && it <= after.date }
+        .values.fold(1.0) { total, ratio -> total * ratio }
+    val ratio = (after.price * after.fx * split) / (before.price * before.fx)
+    return ratio.takeIf { it.isFinite() && it > 0 }
+}
 
 private inline fun demoReturn(holdings: List<DemoHolding>, ratio: (String) -> Double?): Double? {
     if (holdings.isEmpty()) return null
