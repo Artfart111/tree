@@ -63,6 +63,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -307,11 +308,19 @@ object YF {
     /** Daily closes for about two years, oldest first. */
     fun closes(sym: String): List<Double> = series(sym, "2y", "1d")
 
-    fun series(sym: String, range: String, interval: String): List<Double> {
-        val (code, body) = fetch("https://query1.finance.yahoo.com/v8/finance/chart/" + URLEncoder.encode(sym, "UTF-8") + "?range=$range&interval=$interval")
+    fun chart(sym: String, range: String, interval: String, events: String = ""): JSONObject {
+        val path = "/v8/finance/chart/" + URLEncoder.encode(sym, "UTF-8") + "?range=$range&interval=$interval" + events
+        val (code, body) = if (events.isEmpty()) fetch("https://query1.finance.yahoo.com$path") else {
+            val first = runCatching { fetch("https://query1.finance.yahoo.com$path") }.getOrNull()
+            first?.takeIf { it.first in 200..299 } ?: fetch("https://query2.finance.yahoo.com$path")
+        }
         if (code !in 200..299) throw ApiException("yahoo: chart $code")
-        val res = JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+        return JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
             ?: throw ApiException("yahoo: no chart")
+    }
+
+    fun series(sym: String, range: String, interval: String): List<Double> {
+        val res = chart(sym, range, interval)
         val cl = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0).getJSONArray("close")
         val out = ArrayList<Double>()
         for (i in 0 until cl.length()) if (!cl.isNull(i)) out.add(cl.getDouble(i))
@@ -348,24 +357,31 @@ object Fred {
         }
     }
 
-    /** Values since [from] (yyyy-MM-dd), oldest first; holiday rows (".") are skipped. Tries the CSV download, then the plain-text file. */
-    fun series(id: String, from: String): List<Double> {
+    /** Values since [from] (yyyy-MM-dd), oldest first, skipping missing observations. */
+    fun series(id: String, from: String): List<Double> = datedSeries(id, from).values.toList()
+
+    fun datedSeries(id: String, from: String): Map<LocalDate, Double> {
+        fun parse(date: String, value: String): Pair<LocalDate, Double>? {
+            val number = value.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            val day = runCatching { LocalDate.parse(date.trim()) }.getOrNull() ?: return null
+            return day to number
+        }
         val first = try {
             text("https://fred.stlouisfed.org/graph/fredgraph.csv?id=$id&cosd=$from")
-                .trim().lines().drop(1).mapNotNull { it.substringAfter(',', "").trim().toDoubleOrNull() }
+                .lineSequence().drop(1).mapNotNull { parse(it.substringBefore(','), it.substringAfter(',', "")) }.toMap()
         } catch (e: Exception) {
-            emptyList()
+            emptyMap()
         }
-        if (first.isNotEmpty()) return first
-        // Fallback: whole history as "DATE  VALUE" lines after a text header.
-        val rows = text("https://fred.stlouisfed.org/data/$id.txt").lines()
+        if (first.isNotEmpty()) return first.toSortedMap()
+        val rows = text("https://fred.stlouisfed.org/data/$id.txt").lineSequence()
             .mapNotNull { line ->
                 val parts = line.trim().split(Regex("\\s+"))
-                if (parts.size == 2 && parts[0].length == 10 && parts[0][4] == '-' && parts[0] >= from) parts[1].toDoubleOrNull() else null
-            }
+                if (parts.size == 2 && parts[0] >= from) parse(parts[0], parts[1]) else null
+            }.toMap()
         if (rows.isEmpty()) throw ApiException("FRED ไม่มีข้อมูล $id")
-        return rows
+        return rows.toSortedMap()
     }
+
 }
 
 /** Market-wide numbers used to judge bonds, gold and bitcoin. Any of them may be missing. */
@@ -840,7 +856,7 @@ fun FundsRoot(ctx: Context) {
         BackHandler { country = null }
         CountryList(parentRow, all.filter { it.parent == parentRow.sym }, weekly, { country = null }) { open = it }
     } else {
-        FundList(scan, busy, status, weekly, setWeekly, run) { sym ->
+        FundList(ctx, scan, busy, status, weekly, setWeekly, run) { sym ->
             if (all.firstOrNull { it.sym == sym }?.intl == true) country = sym else open = sym
         }
     }
@@ -870,7 +886,7 @@ private fun SectionHead(title: String, hint: String) {
 
 @Composable
 private fun FundList(
-    scan: FundScan?, busy: Boolean, status: String?, weekly: Boolean, onWeekly: (Boolean) -> Unit,
+    ctx: Context, scan: FundScan?, busy: Boolean, status: String?, weekly: Boolean, onWeekly: (Boolean) -> Unit,
     onRefresh: () -> Unit, onOpen: (String) -> Unit
 ) {
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
@@ -886,6 +902,9 @@ private fun FundList(
                     )
                 }
                 TextButton(onRefresh, enabled = !busy) { Text(if (busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+            }
+            TextButton(onClick = { ctx.startActivity(android.content.Intent(ctx, DemoActivity::class.java)) }) {
+                Text("เดโมเทรด")
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)

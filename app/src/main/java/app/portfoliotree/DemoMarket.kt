@@ -1,0 +1,144 @@
+package app.portfoliotree
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+internal object DemoMarket {
+    private val newYork = ZoneId.of("America/New_York")
+    private val requests = Semaphore(6)
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, DemoChart>>()
+    private const val cacheMs = 4 * 60_000L
+
+    fun today(): LocalDate = LocalDate.now(newYork)
+
+    fun completedDay(): LocalDate {
+        val now = ZonedDateTime.now(newYork)
+        return if (now.toLocalTime() < LocalTime.of(16, 30)) now.toLocalDate().minusDays(1) else now.toLocalDate()
+    }
+
+    private fun parseChart(symbol: String): DemoChart {
+        val root = YF.chart(symbol, "2y", "1d", "&events=splits")
+        val meta = root.getJSONObject("meta")
+        val zone = ZoneId.of(meta.optString("exchangeTimezoneName", "UTC"))
+        fun date(epoch: Long) = Instant.ofEpochSecond(epoch).atZone(zone).toLocalDate()
+        val time = root.getJSONArray("timestamp")
+        val close = root.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0).getJSONArray("close")
+        val bars = sortedMapOf<LocalDate, Double>()
+        for (index in 0 until minOf(time.length(), close.length())) {
+            close.optDouble(index).takeIf { it.isFinite() && it > 0 }?.let { bars[date(time.getLong(index))] = it }
+        }
+        if (bars.isEmpty()) throw ApiException("yahoo: empty chart")
+        val last = bars.lastKey()
+        val quoteDay = meta.optLong("regularMarketTime", 0L).takeIf { it > 0 }?.let(::date) ?: last
+        val quote = meta.optDouble("regularMarketPrice").takeIf { it.isFinite() && it > 0 } ?: bars.getValue(last)
+        val splits = mutableMapOf<LocalDate, Double>()
+        val events = root.optJSONObject("events")?.optJSONObject("splits")
+        events?.keys()?.forEach { key ->
+            val split = events.getJSONObject(key)
+            val ratio = split.optDouble("numerator") / split.optDouble("denominator")
+            val timestamp = split.optLong("date")
+            if (ratio.isFinite() && ratio > 0 && timestamp > 0) {
+                val day = date(timestamp)
+                splits[day] = (splits[day] ?: 1.0) * ratio
+            }
+        }
+        val currency = meta.optString("currency").trim()
+        return DemoChart(bars, quoteDay, quote, currency, splits)
+    }
+
+    private suspend fun chart(symbol: String): DemoChart? = withContext(Dispatchers.IO) {
+        fun cached() = cache[symbol]?.takeIf { System.currentTimeMillis() - it.first < cacheMs }?.second
+        cached() ?: requests.withPermit {
+            cached() ?: attempt { parseChart(symbol) }?.also { cache[symbol] = System.currentTimeMillis() to it }
+        }
+    }
+
+    private inline fun <T> attempt(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    private suspend fun charts(symbols: Collection<String>): Map<String, DemoChart> = coroutineScope {
+        symbols.distinct().map { symbol -> async { chart(symbol)?.let { symbol to it } } }.awaitAll().filterNotNull().toMap()
+    }
+
+    suspend fun regime(): DemoRegime = coroutineScope {
+        val yields = async(Dispatchers.IO) {
+            attempt { Fred.datedSeries("DFII10", today().minusDays(100).toString()) }.orEmpty()
+        }
+        val charts = charts(demoRegions + FUND_SECTORS.map { it.sym } + "^VIX")
+        demoRegime(charts, yields.await(), completedDay())
+    }
+
+    private suspend fun usdRate(currency: String): DemoChart? {
+        if (currency.isBlank()) return null
+        val pence = currency == "GBp" || currency == "GBX"
+        val unit = if (pence) 100 else 1
+        val major = if (pence) "GBP" else currency
+        val direct = chart("${major}USD=X")
+        val result = direct ?: chart("USD${major}=X") ?: chart("${major}=X") ?: return null
+        fun rate(value: Double) = if (direct == null) 1.0 / value / unit else value / unit
+        return result.copy(closes = result.closes.mapValues { rate(it.value) }, quote = rate(result.quote), currency = "USD")
+    }
+
+    suspend fun prices(symbols: Collection<String>): DemoPrices = coroutineScope {
+        val values = charts(symbols.filterNot { it == DEMO_CASH } + "VOO")
+        val currencies = values.values.map { it.currency }.distinct().filterNot { it == "USD" }
+        val fx = currencies.map { currency -> async { usdRate(currency)?.let { currency to it } } }
+            .awaitAll().filterNotNull().toMap()
+        DemoPrices(values, fx)
+    }
+}
+
+internal object DemoStore {
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("demo_portfolio", Context.MODE_PRIVATE)
+    private fun key(mode: DemoMode, style: DemoStyle) = "${mode.name}_${style.name}"
+
+    fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = runCatching {
+        val raw = prefs(ctx).getString(key(mode, style), null) ?: return null
+        val data = JSONObject(raw)
+        val rows = data.getJSONArray("holdings")
+        val marks = data.getJSONObject("base")
+        val holdings = (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            DemoHolding(row.getString("symbol"), row.getString("name"), DemoGroup.valueOf(row.getString("group")),
+                row.getDouble("weight"), row.optString("sector"), row.optDouble("score").takeIf { it.isFinite() })
+        }
+        DemoRun(data.getLong("started"), holdings, marks.keys().asSequence().associateWith { symbol ->
+            val mark = marks.getJSONObject(symbol)
+            DemoMark(LocalDate.parse(mark.getString("date")), mark.getDouble("price"), mark.getDouble("fx"))
+        })
+    }.getOrNull()
+
+    fun start(ctx: Context, mode: DemoMode, style: DemoStyle, run: DemoRun): Boolean {
+        val rows = JSONArray()
+        run.holdings.forEach { holding ->
+            rows.put(JSONObject().put("symbol", holding.symbol).put("name", holding.name)
+                .put("group", holding.group.name).put("weight", holding.weight)
+                .put("sector", holding.sector).put("score", holding.score ?: JSONObject.NULL))
+        }
+        val marks = JSONObject()
+        run.base.forEach { (symbol, mark) ->
+            marks.put(symbol, JSONObject().put("date", mark.date.toString()).put("price", mark.price).put("fx", mark.fx))
+        }
+        val data = JSONObject().put("started", run.started).put("holdings", rows).put("base", marks)
+        return prefs(ctx).edit().putString(key(mode, style), data.toString()).commit()
+    }
+}
