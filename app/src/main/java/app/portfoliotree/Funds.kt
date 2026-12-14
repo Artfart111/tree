@@ -151,9 +151,13 @@ private fun JSONObject.sN(k: String): String? = if (!has(k) || isNull(k)) null e
 object FundStore {
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("funds", Context.MODE_PRIVATE)
 
-    fun load(c: Context): FundScan? = try {
-        val raw = prefs(c).getString("scan", null)
-        if (raw == null) null else {
+    fun load(c: Context): FundScan? = prefs(c).getString("scan", null)?.let { parse(it) }
+
+    /** Stores ready-made JSON (from the cloud scan) after checking that it parses. */
+    fun saveRaw(c: Context, raw: String) { prefs(c).edit().putString("scan", raw).apply() }
+
+    fun parse(raw: String): FundScan? = try {
+        run {
             val o = JSONObject(raw)
             val arr = o.getJSONArray("rows")
             val rows = (0 until arr.length()).map { i ->
@@ -612,8 +616,40 @@ object FundScanner {
         private set
 
     /** Scans all 11 sector ETFs. Returns an error message, or null when everything succeeded. */
+    /** Ready-made data built every 12 hours on GitHub Actions (.github/workflows/fund-data.yml). */
+    private const val CLOUD_URL = "https://raw.githubusercontent.com/Artfart111/tree/fund-data/funds.json"
+    private const val CLOUD_MAX_AGE = 36 * 3_600_000L
+
+    private fun cloud(): Pair<String, FundScan>? = try {
+        val conn = URL(CLOUD_URL + "?t=" + System.currentTimeMillis() / 600_000).openConnection() as HttpURLConnection
+        conn.connectTimeout = 12000
+        conn.readTimeout = 30000
+        try {
+            if (conn.responseCode !in 200..299) null else {
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                FundStore.parse(raw)?.takeIf { it.rows.isNotEmpty() }?.let { Pair(raw, it) }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Downloads the cloud data first (seconds). Only when it is missing or older than 36 hours
+     * does the phone scan Yahoo Finance itself (several minutes).
+     */
     suspend fun scan(c: Context, progress: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
         if (running) return@withContext "กำลังดึงข้อมูลอยู่แล้ว"
+        progress("กำลังโหลดข้อมูลล่าสุด…")
+        val remote = cloud()
+        if (remote != null && System.currentTimeMillis() - remote.second.at < CLOUD_MAX_AGE) {
+            val local = FundStore.load(c)
+            if (local == null || remote.second.at > local.at) FundStore.saveRaw(c, remote.first)
+            return@withContext null
+        }
+        progress("ข้อมูลบนคลาวด์ยังไม่พร้อม กำลังดึงเองในเครื่อง…")
         running = true
         try {
             val out = ArrayList<EtfRow>()
@@ -796,7 +832,7 @@ private fun FundList(scan: FundScan?, busy: Boolean, status: String?, onRefresh:
                 Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
                     CircularProgressIndicator(color = F_NAVY)
                 }
-                Text("ครั้งแรกใช้เวลาราว 5–8 นาที เพราะต้องดึงหุ้นท็อป 10 ของทุกกองและทุกประเทศ", fontSize = 12.sp, color = F_MUTED)
+                Text("ปกติโหลดเสร็จในไม่กี่วินาที ถ้าข้อมูลบนคลาวด์ยังไม่พร้อม แอปจะดึงเองซึ่งใช้เวลาราว 5–8 นาที", fontSize = 12.sp, color = F_MUTED)
             }
         }
         if (rows.isNotEmpty()) {
