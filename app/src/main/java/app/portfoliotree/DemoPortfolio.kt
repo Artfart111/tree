@@ -17,6 +17,8 @@ internal enum class DemoMode(val label: String, val weights: List<Int>) {
 internal enum class DemoStyle(val label: String) { ETF("ETF"), STOCKS("หุ้นท็อป 3") }
 
 internal const val DEMO_CASH = "USD"
+/** A stock is held only when its score is at least this; the sector weight is split among those that qualify (up to 3). */
+internal const val DEMO_MIN_STOCK_SCORE = 70.0
 internal val demoRegions = listOf("VOO", "VGK", "EWJ", "VWO")
 private val demoEquityGroups = mapOf(
     DemoGroup.GROWTH to listOf("XLK", "XLC", "XLY"),
@@ -62,9 +64,9 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                         val sref = FundScore.median(srow?.holdings.orEmpty().mapNotNull { it.pe })
                         val picks = srow?.holdings.orEmpty().distinctBy { it.sym }
                             .mapNotNull { st -> st.scoreFor(weekly, sref)?.takeIf { it.isFinite() }?.let { st to it } }
-                            .sortedByDescending { it.second }.take(3)
+                            .sortedByDescending { it.second }.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
                         if (picks.isNotEmpty()) picks.forEach { (st, sc) -> holdings += DemoHolding(st.sym, st.name, group, weight / picks.size, "ไทย SET50", sc) }
-                        else holdings += DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
+                        else { waitingCash += weight; unfilled += "ไทย SET50" }
                     } else holdings += if (bestCountry != null) {
                         val (fund, score) = bestCountry
                         DemoHolding(fund.sym, fund.sector, group, weight, sector, score)
@@ -79,7 +81,7 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                             if (stock.sym.isBlank() || !score.isFinite()) null else stock to score
                         }
                         .sortedWith(compareByDescending<Pair<StockRow, Double>> { it.second }.thenBy { it.first.sym })
-                        .take(3)
+                        .filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
                     if (top.isEmpty()) {
                         waitingCash += weight
                         unfilled += sector
