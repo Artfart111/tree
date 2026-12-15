@@ -10,9 +10,9 @@ internal enum class DemoGroup(val label: String) {
 }
 
 internal enum class DemoMode(val label: String, val weights: List<Int>, val maxStock: Double) {
-    AGGRESSIVE("Aggressive", listOf(50, 20, 10, 10, 3, 4, 3), 0.10),
-    HYBRID("Hybrid", listOf(30, 15, 20, 18, 8, 7, 2), 0.075),
-    DEFENSIVE("Defensive", listOf(10, 15, 25, 25, 15, 8, 2), 0.05)
+    AGGRESSIVE("Aggressive", listOf(40, 20, 10, 10, 3, 4, 3, 10), 0.10),
+    HYBRID("Hybrid", listOf(25, 15, 20, 18, 3, 7, 2, 10), 0.075),
+    DEFENSIVE("Defensive", listOf(8, 15, 25, 25, 12, 8, 2, 5), 0.05)
 }
 
 internal enum class DemoStyle(val label: String) { ETF("ETF"), STOCKS("หุ้นท็อป 3") }
@@ -37,7 +37,8 @@ internal val demoRegions = listOf("VOO", "VGK", "EWJ", "VWO")
 private val demoEquityGroups = mapOf(
     DemoGroup.GROWTH to listOf("XLK", "XLC", "XLY"),
     DemoGroup.CORE to listOf("VEA", "VWO"),
-    DemoGroup.DEFENSIVE to listOf("XLP", "XLV", "XLU")
+    DemoGroup.DEFENSIVE to listOf("XLP", "XLV", "XLU"),
+    DemoGroup.CYCLICAL to listOf("XLE", "XLF", "XLI", "XLB", "XLRE")
 )
 
 internal data class DemoHolding(
