@@ -4,7 +4,7 @@ import java.time.LocalDate
 import kotlin.math.abs
 
 internal enum class DemoGroup(val label: String) {
-    GROWTH("หุ้น Growth"), CORE("หุ้นกระจายกลุ่ม"), DEFENSIVE("หุ้น Defensive"),
+    GROWTH("หุ้น Growth"), CORE("หุ้นนอก US"), DEFENSIVE("หุ้น Defensive"),
     BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์")
 }
 
@@ -22,7 +22,7 @@ internal const val DEMO_MIN_STOCK_SCORE = 70.0
 internal val demoRegions = listOf("VOO", "VGK", "EWJ", "VWO")
 private val demoEquityGroups = mapOf(
     DemoGroup.GROWTH to listOf("XLK", "XLC", "XLY"),
-    DemoGroup.CORE to listOf("XLE", "XLF", "XLI", "XLB", "XLRE", "VEA", "VWO"),
+    DemoGroup.CORE to listOf("VEA", "VWO"),
     DemoGroup.DEFENSIVE to listOf("XLP", "XLV", "XLU")
 )
 
