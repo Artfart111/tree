@@ -35,9 +35,7 @@ OTHERS = [
 ]
 
 # Thailand uses the SET50 stocks instead of the THD ETF. Update when SET revises the index (Jan 1 / Jul 1).
-SET50_STOCKS = [x + ".BK" for x in (
-    "ADVANC AOT AWC BANPU BBL BCP BDMS BEM BH BJC CCET COM7 CPALL CPF CPN CRC DELTA EGCO GPSC GULF HMPRO IVL KBANK KKP KTB "
-    "KTC LH MINT MRDIYT MTC OR OSP PTT PTTEP PTTGC RATCH SCB SCC SCGP TCAP TFG THAI TIDLOR TISCO TLI TOP TRUE TTB TU WHA").split()]
+SET50_STOCKS = [x + ".BK" for x in "DELTA ADVANC GULF AOT PTT CPALL PTTEP KBANK".split()]  # 8 largest SET50 by market value (approximate)
 SET50_INDEX = ["^SET50.BK", "^SET.BK"]
 
 W_PE, W_FUND, W_EMA = 0.35, 0.35, 0.30

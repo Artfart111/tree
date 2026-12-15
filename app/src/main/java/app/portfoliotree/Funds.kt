@@ -109,12 +109,8 @@ internal const val RETIRED_INDONESIA_FUND = "EIDO"
 /** Thailand is ranked from the SET50 stocks themselves instead of the THD ETF. Update when SET revises the index (every Jan 1 and Jul 1). */
 internal const val SET50_FUND = "SET50"
 internal const val RETIRED_THAILAND_FUND = "THD"
-internal val SET50_STOCKS = listOf(
-    "ADVANC", "AOT", "AWC", "BANPU", "BBL", "BCP", "BDMS", "BEM", "BH", "BJC", "CCET", "COM7", "CPALL", "CPF", "CPN",
-    "CRC", "DELTA", "EGCO", "GPSC", "GULF", "HMPRO", "IVL", "KBANK", "KKP", "KTB", "KTC", "LH", "MINT", "MRDIYT", "MTC",
-    "OR", "OSP", "PTT", "PTTEP", "PTTGC", "RATCH", "SCB", "SCC", "SCGP", "TCAP", "TFG", "THAI", "TIDLOR", "TISCO",
-    "TLI", "TOP", "TRUE", "TTB", "TU", "WHA"
-).map { "$it.BK" }
+/** The 8 largest SET50 stocks by market value (approximate; review with the twice-yearly index revision). */
+internal val SET50_STOCKS = listOf("DELTA", "ADVANC", "GULF", "AOT", "PTT", "CPALL", "PTTEP", "KBANK").map { "$it.BK" }
 internal val SET50_INDEX = listOf("^SET50.BK", "^SET.BK")
 
 val FUND_COUNTRIES = listOf(
