@@ -10,7 +10,7 @@ internal enum class DemoGroup(val label: String) {
 
 internal enum class DemoMode(val label: String, val weights: List<Int>) {
     AGGRESSIVE("Aggressive", listOf(50, 20, 10, 10, 3, 4, 3)),
-    HYBRID("Hybrid", listOf(30, 20, 20, 15, 8, 5, 2)),
+    HYBRID("Hybrid", listOf(30, 15, 20, 18, 8, 7, 2)),
     DEFENSIVE("Defensive", listOf(10, 15, 25, 25, 15, 8, 2))
 }
 

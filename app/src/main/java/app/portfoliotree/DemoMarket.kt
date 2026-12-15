@@ -155,8 +155,10 @@ internal object DemoStore {
 
     /** Key used before the 70-point stock rule. Those runs are kept as "previous demos". */
     /** ETF runs made before the non-US group change are kept as "previous demos". */
-    fun loadPreviousEtfRuns(ctx: Context, mode: DemoMode): List<DemoRun> =
-        listOfNotNull(load(ctx, originalKey(mode, DemoStyle.ETF)))
+    fun loadPreviousEtfRuns(ctx: Context, mode: DemoMode): List<DemoRun> = listOfNotNull(
+        load(ctx, originalKey(mode, DemoStyle.ETF)),
+        if (mode == DemoMode.HYBRID) load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus") else null
+    ).sortedByDescending { it.started }
 
     private fun legacyStockKey(ctx: Context, mode: DemoMode): String {
         val country = countryKey(mode)
@@ -164,9 +166,12 @@ internal object DemoStore {
         return if (previous?.hasRetiredFund() == true) "${country}_malaysia" else country
     }
 
+    /** Hybrid weights changed (non-US 15%, bonds 18%, gold 7%), so older Hybrid runs become previous demos. */
+    private fun hybridSuffix(mode: DemoMode) = if (mode == DemoMode.HYBRID) "_h2" else ""
+
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
-        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus"
-        return legacyStockKey(ctx, mode) + "_nonus20"
+        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode)
+        return legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode)
     }
 
     fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(ctx, mode, style))
@@ -175,7 +180,8 @@ internal object DemoStore {
         load(ctx, countryKey(mode))?.takeIf { it.hasRetiredFund() },
         load(ctx, originalKey(mode, DemoStyle.STOCKS)),
         load(ctx, legacyStockKey(ctx, mode)),
-        load(ctx, legacyStockKey(ctx, mode) + "_score70")
+        load(ctx, legacyStockKey(ctx, mode) + "_score70"),
+        if (mode == DemoMode.HYBRID) load(ctx, legacyStockKey(ctx, mode) + "_nonus20") else null
     ).sortedByDescending { it.started }.distinctBy { it.started }
 
     private fun load(ctx: Context, key: String): DemoRun? = runCatching {
