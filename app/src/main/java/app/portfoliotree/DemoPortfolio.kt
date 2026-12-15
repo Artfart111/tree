@@ -8,10 +8,10 @@ internal enum class DemoGroup(val label: String) {
     BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์")
 }
 
-internal enum class DemoMode(val label: String, val weights: List<Int>) {
-    AGGRESSIVE("Aggressive", listOf(50, 20, 10, 10, 3, 4, 3)),
-    HYBRID("Hybrid", listOf(30, 15, 20, 18, 8, 7, 2)),
-    DEFENSIVE("Defensive", listOf(10, 15, 25, 25, 15, 8, 2))
+internal enum class DemoMode(val label: String, val weights: List<Int>, val maxStock: Double) {
+    AGGRESSIVE("Aggressive", listOf(50, 20, 10, 10, 3, 4, 3), 0.10),
+    HYBRID("Hybrid", listOf(30, 15, 20, 18, 8, 7, 2), 0.075),
+    DEFENSIVE("Defensive", listOf(10, 15, 25, 25, 15, 8, 2), 0.05)
 }
 
 internal enum class DemoStyle(val label: String) { ETF("ETF"), STOCKS("หุ้นท็อป 3") }
@@ -69,7 +69,11 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                             .mapNotNull { st -> st.scoreFor(weekly, sref)?.takeIf { it.isFinite() }?.let { st to it } }
                             .sortedByDescending { it.second }
                         val picks = scoredSet.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
-                        if (picks.isNotEmpty()) picks.forEach { (st, sc) -> holdings += DemoHolding(st.sym, st.name, group, weight / picks.size, "ไทย SET50", sc) }
+                        if (picks.isNotEmpty()) picks.forEach { (st, sc) ->
+                            val w = minOf(weight / picks.size, mode.maxStock)
+                            waitingCash += weight / picks.size - w
+                            holdings += DemoHolding(st.sym, st.name, group, w, "ไทย SET50", sc)
+                        }
                         else { waitingCash += weight; if (scoredSet.isEmpty()) unfilled += "ไทย SET50" else belowScore += "ไทย SET50" }
                     } else holdings += if (bestCountry != null) {
                         val (fund, score) = bestCountry
@@ -92,7 +96,9 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                         if (scored.isEmpty()) unfilled += sector else belowScore += sector
                     } else {
                         top.forEach { (stock, score) ->
-                            holdings += DemoHolding(stock.sym, stock.name, group, weight / top.size, sector, score)
+                            val w = minOf(weight / top.size, mode.maxStock)
+                            waitingCash += weight / top.size - w
+                            holdings += DemoHolding(stock.sym, stock.name, group, w, sector, score)
                         }
                     }
                 }
