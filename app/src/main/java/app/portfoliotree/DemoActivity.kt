@@ -296,6 +296,10 @@ private fun DemoScreen(activity: DemoActivity) {
                 Text("ยังมีคะแนนหุ้นไม่ครบในกลุ่ม ${portfolio.unfilled.joinToString()}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
+            if (portfolio.belowScore.isNotEmpty()) {
+                Text("ไม่มีหุ้นคะแนนถึง 70 ในกลุ่ม ${portfolio.belowScore.joinToString()} ส่วนนี้ถือเป็นเงินสด USD ไว้ก่อน",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             DemoDonut(summaryGroup, group) { selected -> group = if (group == selected) null else selected }
         }
         item {

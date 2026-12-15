@@ -31,13 +31,14 @@ internal data class DemoHolding(
     val sector: String = "", val score: Double? = null
 )
 
-internal data class DemoPortfolio(val holdings: List<DemoHolding>, val unfilled: List<String>)
+internal data class DemoPortfolio(val holdings: List<DemoHolding>, val unfilled: List<String>, val belowScore: List<String> = emptyList())
 
 internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, weekly: Boolean): DemoPortfolio {
     val rows = scan?.rows.orEmpty().associateBy { it.sym }
     val catalog = FUND_ALL.associateBy { it.sym }
     val holdings = mutableListOf<DemoHolding>()
     val unfilled = mutableListOf<String>()
+    val belowScore = mutableListOf<String>()
     var waitingCash = 0.0
     for ((group, percent) in DemoGroup.entries.zip(mode.weights)) {
         val total = percent / 100.0
@@ -64,11 +65,12 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                     if (bestCountry != null && bestCountry.first.sym == SET50_FUND) {
                         val srow = rows[SET50_FUND]
                         val sref = FundScore.median(srow?.holdings.orEmpty().mapNotNull { it.pe })
-                        val picks = srow?.holdings.orEmpty().distinctBy { it.sym }
+                        val scoredSet = srow?.holdings.orEmpty().distinctBy { it.sym }
                             .mapNotNull { st -> st.scoreFor(weekly, sref)?.takeIf { it.isFinite() }?.let { st to it } }
-                            .sortedByDescending { it.second }.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
+                            .sortedByDescending { it.second }
+                        val picks = scoredSet.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
                         if (picks.isNotEmpty()) picks.forEach { (st, sc) -> holdings += DemoHolding(st.sym, st.name, group, weight / picks.size, "ไทย SET50", sc) }
-                        else { waitingCash += weight; unfilled += "ไทย SET50" }
+                        else { waitingCash += weight; if (scoredSet.isEmpty()) unfilled += "ไทย SET50" else belowScore += "ไทย SET50" }
                     } else holdings += if (bestCountry != null) {
                         val (fund, score) = bestCountry
                         DemoHolding(fund.sym, fund.sector, group, weight, sector, score)
@@ -77,16 +79,17 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                     }
                 } else {
                     val ref = FundScore.median(row?.holdings.orEmpty().mapNotNull { it.pe })
-                    val top = row?.holdings.orEmpty().distinctBy { it.sym }
+                    val scored = row?.holdings.orEmpty().distinctBy { it.sym }
                         .mapNotNull { stock ->
                             val score = stock.scoreFor(weekly, ref) ?: return@mapNotNull null
                             if (stock.sym.isBlank() || !score.isFinite()) null else stock to score
                         }
                         .sortedWith(compareByDescending<Pair<StockRow, Double>> { it.second }.thenBy { it.first.sym })
-                        .filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
+                    val top = scored.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
                     if (top.isEmpty()) {
                         waitingCash += weight
-                        unfilled += sector
+                        // No data at all is "unfilled"; data present but nothing reaches 70 is a deliberate cash slot.
+                        if (scored.isEmpty()) unfilled += sector else belowScore += sector
                     } else {
                         top.forEach { (stock, score) ->
                             holdings += DemoHolding(stock.sym, stock.name, group, weight / top.size, sector, score)
@@ -108,8 +111,8 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
             else -> Unit
         }
     }
-    if (waitingCash > 0.0) holdings += DemoHolding(DEMO_CASH, "เงินสดรอข้อมูลหุ้น", DemoGroup.CASH, waitingCash)
-    return DemoPortfolio(holdings, unfilled)
+    if (waitingCash > 0.0) holdings += DemoHolding(DEMO_CASH, "เงินสดรอหุ้นที่คะแนนถึงเกณฑ์", DemoGroup.CASH, waitingCash)
+    return DemoPortfolio(holdings, unfilled, belowScore)
 }
 
 internal enum class DemoSignal(val label: String) { UP("บวก"), FLAT("กลาง"), DOWN("ลบ"), MISSING("ข้อมูลไม่ครบ") }
