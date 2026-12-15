@@ -27,12 +27,18 @@ COUNTRIES = [
     ("MCHI", "ตลาดเกิดใหม่", "จีน", "VWO"), ("INDA", "ตลาดเกิดใหม่", "อินเดีย", "VWO"),
     ("EWT", "ตลาดเกิดใหม่", "ไต้หวัน", "VWO"), ("EWY", "ตลาดเกิดใหม่", "เกาหลีใต้", "VWO"),
     ("EWZ", "ตลาดเกิดใหม่", "บราซิล", "VWO"), ("EWW", "ตลาดเกิดใหม่", "เม็กซิโก", "VWO"),
-    ("EWM", "ตลาดเกิดใหม่", "มาเลเซีย", "VWO"), ("THD", "ตลาดเกิดใหม่", "ไทย", "VWO"),
+    ("EWM", "ตลาดเกิดใหม่", "มาเลเซีย", "VWO"), ("SET50", "ตลาดเกิดใหม่", "ไทย (SET50)", "VWO"),
 ]
 OTHERS = [
     ("IBIT", "BTC-USD", "บิตคอยน์", "btc"), ("GLD", "IAU", "ทองคำ", "gold"),
     ("TLT", "IEF", "พันธบัตรรัฐบาลสหรัฐฯ ระยะยาว", "bond"), ("BND", "AGG", "พันธบัตรรวมสหรัฐฯ", "bond"),
 ]
+
+# Thailand uses the SET50 stocks instead of the THD ETF. Update when SET revises the index (Jan 1 / Jul 1).
+SET50_STOCKS = [x + ".BK" for x in (
+    "ADVANC AOT AWC BANPU BBL BCP BDMS BEM BH BJC CCET COM7 CPALL CPF CPN CRC DELTA EGCO GPSC GULF HMPRO IVL KBANK KKP KTB "
+    "KTC LH MINT MRDIYT MTC OR OSP PTT PTTEP PTTGC RATCH SCB SCC SCGP TCAP TFG THAI TIDLOR TISCO TLI TOP TRUE TTB TU WHA").split()]
+SET50_INDEX = ["^SET50.BK", "^SET.BK"]
 
 W_PE, W_FUND, W_EMA = 0.35, 0.35, 0.30
 
@@ -169,20 +175,31 @@ def weighted(hs, key):
 
 
 def etf(sym, alt, sector, other=False, intl=False, parent=""):
-    c = closes(sym)
+    idx = sym
+    if sym == "SET50":
+        c = []
+        for idx in SET50_INDEX:
+            c = closes(idx)
+            if c:
+                break
+    else:
+        c = closes(sym)
     if not c:
         raise RuntimeError("no prices")
     price = c[-1]
     e = ema200(c)
     dist = price / e - 1 if e else None
-    ema_w = ema200(closes(sym, "10y", "1wk"))
+    ema_w = ema200(closes(idx, "10y", "1wk"))
     dist_w = price / ema_w - 1 if ema_w else None
-    i = info(sym)
+    i = info(idx)
     yld = num(i.get("yield"))
     exp = num(i.get("netExpenseRatio"))
     exp = exp / 100 if exp is not None else None
     holdings = []
-    if not other:
+    if sym == "SET50":
+        for s_ in SET50_STOCKS:
+            holdings.append(stock(s_, s_.replace(".BK", ""), 0.0))
+    elif not other:
         try:
             th = yf.Ticker(sym).funds_data.top_holdings
             for s, row in list(th.iterrows())[:10]:

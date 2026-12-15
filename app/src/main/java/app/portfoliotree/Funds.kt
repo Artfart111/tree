@@ -122,8 +122,19 @@ val FUND_COUNTRIES = listOf(
     SectorEtf("EWZ", "ตลาดเกิดใหม่", "บราซิล", parent = "VWO"),
     SectorEtf("EWW", "ตลาดเกิดใหม่", "เม็กซิโก", parent = "VWO"),
     SectorEtf(MALAYSIA_FUND, "ตลาดเกิดใหม่", "มาเลเซีย", parent = "VWO"),
-    SectorEtf("THD", "ตลาดเกิดใหม่", "ไทย", parent = "VWO")
+    SectorEtf(SET50_FUND, "ตลาดเกิดใหม่", "ไทย (SET50)", parent = "VWO")
 )
+
+/** Thailand is ranked from the SET50 stocks themselves instead of the THD ETF. Update when SET revises the index (every Jan 1 and Jul 1). */
+internal const val SET50_FUND = "SET50"
+internal const val RETIRED_THAILAND_FUND = "THD"
+internal val SET50_STOCKS = listOf(
+    "ADVANC", "AOT", "AWC", "BANPU", "BBL", "BCP", "BDMS", "BEM", "BH", "BJC", "CCET", "COM7", "CPALL", "CPF", "CPN",
+    "CRC", "DELTA", "EGCO", "GPSC", "GULF", "HMPRO", "IVL", "KBANK", "KKP", "KTB", "KTC", "LH", "MINT", "MRDIYT", "MTC",
+    "OR", "OSP", "PTT", "PTTEP", "PTTGC", "RATCH", "SCB", "SCC", "SCGP", "TCAP", "TFG", "THAI", "TIDLOR", "TISCO",
+    "TLI", "TOP", "TRUE", "TTB", "TU", "WHA"
+).map { "$it.BK" }
+internal val SET50_INDEX = listOf("^SET50.BK", "^SET.BK")
 
 val FUND_ALL = FUND_SECTORS + FUND_INTL + FUND_COUNTRIES + FUND_OTHERS
 
@@ -152,7 +163,7 @@ data class EtfRow(
 data class FundScan(val rows: List<EtfRow>, val at: Long)
 
 internal fun FundScan?.needsRefresh(): Boolean =
-    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND }
+    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND }
 
 private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
@@ -202,8 +213,8 @@ object FundStore {
                     r.dN("emaW"), r.dN("emaDistW")
                 )
             }
-            val current = if (rows.any { it.sym == RETIRED_INDONESIA_FUND }) {
-                val eligible = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND }
+            val current = if (rows.any { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }) {
+                val eligible = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }
                 val ref = FundScore.median(eligible.filter { it.parent == "VWO" }.mapNotNull { it.pe })
                 eligible.map { row ->
                     if (row.parent == "VWO") {
@@ -657,19 +668,27 @@ object FundScanner {
     }
 
     private suspend fun etf(s: SectorEtf): EtfRow {
-        val cl = YF.closes(s.sym)
+        val set50 = s.sym == SET50_FUND
+        var idx = s.sym
+        val cl = if (set50) {
+            var found: List<Double>? = null
+            for (c in SET50_INDEX) { found = try { YF.closes(c) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }; if (found != null) { idx = c; break } }
+            found ?: throw ApiException("SET50 index")
+        } else YF.closes(s.sym)
         val price = cl.last()
         val ema = FundScore.ema200(cl)
         val dist = if (ema != null && ema > 0) price / ema - 1 else null
         delay(PAUSE)
         var emaW: Double? = null
-        try { emaW = FundScore.ema200(YF.series(s.sym, "10y", "1wk")) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        try { emaW = FundScore.ema200(YF.series(idx, "10y", "1wk")) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         val distW = if (emaW != null && emaW > 0) price / emaW - 1 else null
         delay(PAUSE)
         var yld: Double? = null
         var expense: Double? = null
         val holdings = ArrayList<StockRow>()
-        try {
+        if (set50) {
+            for (sym in SET50_STOCKS) holdings.add(stock(sym, sym.removeSuffix(".BK"), 0.0))
+        } else try {
             val sum = YF.summary(s.sym, if (s.other) "summaryDetail,fundProfile" else "topHoldings,summaryDetail,fundProfile")
             yld = sum.optJSONObject("summaryDetail").raw("yield")
             expense = sum.optJSONObject("fundProfile")?.optJSONObject("feesExpensesInvestment").raw("annualReportExpenseRatio")

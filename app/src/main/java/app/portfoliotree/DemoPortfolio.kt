@@ -57,7 +57,15 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                             score?.let { fund to it }
                         }
                         .maxByOrNull { it.second }
-                    holdings += if (bestCountry != null) {
+                    if (bestCountry != null && bestCountry.first.sym == SET50_FUND) {
+                        val srow = rows[SET50_FUND]
+                        val sref = FundScore.median(srow?.holdings.orEmpty().mapNotNull { it.pe })
+                        val picks = srow?.holdings.orEmpty().distinctBy { it.sym }
+                            .mapNotNull { st -> st.scoreFor(weekly, sref)?.takeIf { it.isFinite() }?.let { st to it } }
+                            .sortedByDescending { it.second }.take(3)
+                        if (picks.isNotEmpty()) picks.forEach { (st, sc) -> holdings += DemoHolding(st.sym, st.name, group, weight / picks.size, "ไทย SET50", sc) }
+                        else holdings += DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
+                    } else holdings += if (bestCountry != null) {
                         val (fund, score) = bestCountry
                         DemoHolding(fund.sym, fund.sector, group, weight, sector, score)
                     } else {
