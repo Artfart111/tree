@@ -154,6 +154,10 @@ internal object DemoStore {
     private fun DemoRun.hasRetiredFund() = holdings.any { it.symbol == RETIRED_INDONESIA_FUND }
 
     /** Key used before the 70-point stock rule. Those runs are kept as "previous demos". */
+    /** ETF runs made before the non-US group change are kept as "previous demos". */
+    fun loadPreviousEtfRuns(ctx: Context, mode: DemoMode): List<DemoRun> =
+        listOfNotNull(load(ctx, originalKey(mode, DemoStyle.ETF)))
+
     private fun legacyStockKey(ctx: Context, mode: DemoMode): String {
         val country = countryKey(mode)
         val previous = load(ctx, country)
@@ -161,7 +165,7 @@ internal object DemoStore {
     }
 
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
-        if (style == DemoStyle.ETF) return originalKey(mode, style)
+        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus"
         return legacyStockKey(ctx, mode) + "_nonus20"
     }
 

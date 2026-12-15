@@ -44,11 +44,13 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
         val sectors = demoEquityGroups[group]
         if (sectors != null) {
             val strength = sectors.associateWith { 1.0 + (rows[it]?.scoreFor(weekly)?.takeIf(Double::isFinite) ?: 50.0).coerceIn(0.0, 100.0) / 100.0 }
+            // Non-US group: fixed 70% developed (VEA) / 30% emerging (VWO).
+            val fixed = if (group == DemoGroup.CORE) mapOf("VEA" to 0.7, "VWO" to 0.3) else null
             val strengthSum = strength.values.sum()
             for (symbol in sectors) {
                 val sector = catalog.getValue(symbol).sector
                 val row = rows[symbol]
-                val weight = total * strength.getValue(symbol) / strengthSum
+                val weight = total * (fixed?.get(symbol) ?: (strength.getValue(symbol) / strengthSum))
                 if (style == DemoStyle.ETF) {
                     holdings += DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
                 } else if (catalog.getValue(symbol).intl) {

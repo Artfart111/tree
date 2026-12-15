@@ -106,7 +106,7 @@ private fun DemoScreen(activity: DemoActivity) {
     val mode = picked ?: regime?.mode ?: DemoMode.HYBRID
     var run by remember(mode, style) { mutableStateOf(DemoStore.load(activity, mode, style)) }
     val previousRuns = remember(mode, style) {
-        if (style == DemoStyle.STOCKS) DemoStore.loadPreviousStockRuns(activity, mode) else emptyList()
+        if (style == DemoStyle.STOCKS) DemoStore.loadPreviousStockRuns(activity, mode) else DemoStore.loadPreviousEtfRuns(activity, mode)
     }
     var showPreviousRun by rememberSaveable(mode, style) {
         mutableStateOf(run == null && resume == DemoSelection(mode, style) && previousRuns.isNotEmpty())
