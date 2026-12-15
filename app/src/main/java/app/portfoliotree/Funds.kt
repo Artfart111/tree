@@ -106,6 +106,17 @@ val FUND_INTL = listOf(
 internal const val MALAYSIA_FUND = "EWM"
 internal const val RETIRED_INDONESIA_FUND = "EIDO"
 
+/** Thailand is ranked from the SET50 stocks themselves instead of the THD ETF. Update when SET revises the index (every Jan 1 and Jul 1). */
+internal const val SET50_FUND = "SET50"
+internal const val RETIRED_THAILAND_FUND = "THD"
+internal val SET50_STOCKS = listOf(
+    "ADVANC", "AOT", "AWC", "BANPU", "BBL", "BCP", "BDMS", "BEM", "BH", "BJC", "CCET", "COM7", "CPALL", "CPF", "CPN",
+    "CRC", "DELTA", "EGCO", "GPSC", "GULF", "HMPRO", "IVL", "KBANK", "KKP", "KTB", "KTC", "LH", "MINT", "MRDIYT", "MTC",
+    "OR", "OSP", "PTT", "PTTEP", "PTTGC", "RATCH", "SCB", "SCC", "SCGP", "TCAP", "TFG", "THAI", "TIDLOR", "TISCO",
+    "TLI", "TOP", "TRUE", "TTB", "TU", "WHA"
+).map { "$it.BK" }
+internal val SET50_INDEX = listOf("^SET50.BK", "^SET.BK")
+
 val FUND_COUNTRIES = listOf(
     SectorEtf("EWJ", "พัฒนาแล้ว", "ญี่ปุ่น", parent = "VEA"),
     SectorEtf("EWU", "พัฒนาแล้ว", "อังกฤษ", parent = "VEA"),
@@ -125,16 +136,6 @@ val FUND_COUNTRIES = listOf(
     SectorEtf(SET50_FUND, "ตลาดเกิดใหม่", "ไทย (SET50)", parent = "VWO")
 )
 
-/** Thailand is ranked from the SET50 stocks themselves instead of the THD ETF. Update when SET revises the index (every Jan 1 and Jul 1). */
-internal const val SET50_FUND = "SET50"
-internal const val RETIRED_THAILAND_FUND = "THD"
-internal val SET50_STOCKS = listOf(
-    "ADVANC", "AOT", "AWC", "BANPU", "BBL", "BCP", "BDMS", "BEM", "BH", "BJC", "CCET", "COM7", "CPALL", "CPF", "CPN",
-    "CRC", "DELTA", "EGCO", "GPSC", "GULF", "HMPRO", "IVL", "KBANK", "KKP", "KTB", "KTC", "LH", "MINT", "MRDIYT", "MTC",
-    "OR", "OSP", "PTT", "PTTEP", "PTTGC", "RATCH", "SCB", "SCC", "SCGP", "TCAP", "TFG", "THAI", "TIDLOR", "TISCO",
-    "TLI", "TOP", "TRUE", "TTB", "TU", "WHA"
-).map { "$it.BK" }
-internal val SET50_INDEX = listOf("^SET50.BK", "^SET.BK")
 
 val FUND_ALL = FUND_SECTORS + FUND_INTL + FUND_COUNTRIES + FUND_OTHERS
 
