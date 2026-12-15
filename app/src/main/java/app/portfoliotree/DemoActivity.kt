@@ -70,7 +70,7 @@ private val groupColors = mapOf(
     DemoGroup.GROWTH to Color(0xFF245AB8), DemoGroup.CORE to Color(0xFF087E88),
     DemoGroup.DEFENSIVE to Color(0xFF23704E), DemoGroup.BONDS to Color(0xFF6B4BA8),
     DemoGroup.CASH to Color(0xFF6B7280), DemoGroup.GOLD to Color(0xFFAA7515),
-    DemoGroup.BITCOIN to Color(0xFFBD562B)
+    DemoGroup.BITCOIN to Color(0xFFBD562B), DemoGroup.CYCLICAL to Color(0xFF5C7A29)
 )
 
 class DemoActivity : ComponentActivity() {
@@ -286,6 +286,10 @@ private fun DemoScreen(activity: DemoActivity) {
                 }
             }
             Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (style == DemoStyle.ETF) {
+                Text("ถือเฉพาะ ETF ที่คะแนน 60 ขึ้นไป ยิ่งคะแนนเกิน 60 มากยิ่งได้น้ำหนักมาก ส่วนที่ไม่มีตัวเข้าเกณฑ์จะไปพันธบัตรและเงินสด",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (style == DemoStyle.STOCKS) {
                 Text("สหรัฐฯ ใช้หุ้นท็อป 3 ต่อเซกเตอร์ (เฉพาะตัวที่คะแนน 70 ขึ้นไป) · นอกสหรัฐฯ ใช้ ETF ประเทศคะแนนสูงสุดกลุ่มละ 1 กอง ถ้ายังไม่มีคะแนนรายประเทศจะใช้ VEA หรือ VWO",
                     style = MaterialTheme.typography.bodySmall)
@@ -297,7 +301,7 @@ private fun DemoScreen(activity: DemoActivity) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             if (portfolio.belowScore.isNotEmpty()) {
-                Text("ไม่มีหุ้นคะแนนถึง 70 ในกลุ่ม ${portfolio.belowScore.joinToString()} ส่วนนี้ถือเป็นเงินสด USD ไว้ก่อน",
+                Text("ไม่ถือ (คะแนนไม่ถึงเกณฑ์): ${portfolio.belowScore.joinToString()}",
                     style = MaterialTheme.typography.bodySmall)
             }
             DemoDonut(summaryGroup, group) { selected -> group = if (group == selected) null else selected }

@@ -5,7 +5,8 @@ import kotlin.math.abs
 
 internal enum class DemoGroup(val label: String) {
     GROWTH("หุ้น Growth"), CORE("หุ้นนอก US"), DEFENSIVE("หุ้น Defensive"),
-    BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์")
+    BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์"),
+    CYCLICAL("หุ้นสหรัฐฯ อื่น ๆ")
 }
 
 internal enum class DemoMode(val label: String, val weights: List<Int>, val maxStock: Double) {
@@ -33,7 +34,84 @@ internal data class DemoHolding(
 
 internal data class DemoPortfolio(val holdings: List<DemoHolding>, val unfilled: List<String>, val belowScore: List<String> = emptyList())
 
+/** ETF style: score-driven. Only ETFs scoring at least this are held; weight grows with the score above it. */
+internal const val DEMO_MIN_ETF_SCORE = 60.0
+
+private class EtfCaps(val equity: Double, val sector: Double, val nonUs: Double, val gold: Double, val btc: Double, val bonds: Double)
+
+private fun DemoMode.etfCaps() = when (this) {
+    DemoMode.AGGRESSIVE -> EtfCaps(0.80, 0.20, 0.20, 0.10, 0.05, 0.12)
+    DemoMode.HYBRID -> EtfCaps(0.65, 0.15, 0.15, 0.10, 0.03, 0.20)
+    DemoMode.DEFENSIVE -> EtfCaps(0.45, 0.10, 0.15, 0.10, 0.02, 0.30)
+}
+
+private val demoUsSectorGroup = mapOf(
+    "XLK" to DemoGroup.GROWTH, "XLC" to DemoGroup.GROWTH, "XLY" to DemoGroup.GROWTH,
+    "XLP" to DemoGroup.DEFENSIVE, "XLV" to DemoGroup.DEFENSIVE, "XLU" to DemoGroup.DEFENSIVE
+)
+
+private fun demoEtfPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    val rows = scan?.rows.orEmpty().associateBy { it.sym }
+    val catalog = FUND_ALL.associateBy { it.sym }
+    val caps = mode.etfCaps()
+    val holdings = mutableListOf<DemoHolding>()
+    val unfilled = mutableListOf<String>()
+    val below = mutableListOf<String>()
+    fun score(sym: String) = rows[sym]?.scoreFor(weekly)?.takeIf { it.isFinite() }
+
+    // Equity ETFs: 11 US sectors plus VEA/VWO (non-US capped together, split 70/30).
+    val cap = mutableMapOf<String, Double>()
+    val raw = mutableMapOf<String, Double>()
+    for (sym in FUND_SECTORS.map { it.sym } + listOf("VEA", "VWO")) {
+        val sc = score(sym)
+        if (sc == null) { unfilled += catalog.getValue(sym).sector; continue }
+        if (sc < DEMO_MIN_ETF_SCORE) { below += catalog.getValue(sym).sector; continue }
+        raw[sym] = sc - DEMO_MIN_ETF_SCORE + 1.0
+        cap[sym] = when (sym) { "VEA" -> caps.nonUs * 0.7; "VWO" -> caps.nonUs * 0.3; else -> caps.sector }
+    }
+    val alloc = mutableMapOf<String, Double>()
+    var budget = caps.equity
+    var open = raw.keys.toMutableSet()
+    while (budget > 1e-9 && open.isNotEmpty()) {
+        val sum = open.sumOf { raw.getValue(it) }
+        val capped = open.filter { raw.getValue(it) / sum * budget >= cap.getValue(it) - alloc.getOrDefault(it, 0.0) - 1e-12 }
+        if (capped.isEmpty()) {
+            open.forEach { alloc[it] = alloc.getOrDefault(it, 0.0) + raw.getValue(it) / sum * budget }
+            budget = 0.0
+        } else {
+            for (sym in capped) {
+                val room = cap.getValue(sym) - alloc.getOrDefault(sym, 0.0)
+                alloc[sym] = alloc.getOrDefault(sym, 0.0) + room
+                budget -= room
+            }
+            open = open.filterNot { it in capped }.toMutableSet()
+        }
+    }
+    for ((sym, w) in alloc.entries.sortedByDescending { it.value }) {
+        if (w <= 0.0) continue
+        val group = when (sym) { "VEA", "VWO" -> DemoGroup.CORE; else -> demoUsSectorGroup[sym] ?: DemoGroup.CYCLICAL }
+        holdings += DemoHolding(sym, catalog.getValue(sym).sector, group, w, score = score(sym))
+    }
+    // Gold and Bitcoin: held only when they pass; weight grows with the score, up to their caps.
+    fun satellite(sym: String, name: String, group: DemoGroup, max: Double) {
+        val sc = score(sym) ?: return
+        if (sc < DEMO_MIN_ETF_SCORE) { below += name; return }
+        val w = max * (0.5 + (sc - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0)
+        holdings += DemoHolding(sym, name, group, w, score = sc)
+    }
+    satellite("GLD", "ทองคำ", DemoGroup.GOLD, caps.gold)
+    satellite("IBIT", "บิตคอยน์", DemoGroup.BITCOIN, caps.btc)
+    // Whatever is left goes to bonds first (up to the cap), then cash.
+    val left = (1.0 - holdings.sumOf { it.weight }).coerceAtLeast(0.0)
+    val bondSym = listOf("BND", "TLT").maxByOrNull { score(it) ?: -1.0 } ?: "BND"
+    val bonds = minOf(left, caps.bonds)
+    if (bonds > 0.0) holdings += DemoHolding(bondSym, catalog.getValue(bondSym).sector, DemoGroup.BONDS, bonds, score = score(bondSym))
+    if (left - bonds > 1e-9) holdings += DemoHolding(DEMO_CASH, DemoGroup.CASH.label, DemoGroup.CASH, left - bonds)
+    return DemoPortfolio(holdings, unfilled, below)
+}
+
 internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    if (style == DemoStyle.ETF) return demoEtfPortfolio(mode, scan, weekly)
     val rows = scan?.rows.orEmpty().associateBy { it.sym }
     val catalog = FUND_ALL.associateBy { it.sym }
     val holdings = mutableListOf<DemoHolding>()

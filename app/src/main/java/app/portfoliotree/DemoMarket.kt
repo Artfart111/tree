@@ -157,7 +157,8 @@ internal object DemoStore {
     /** ETF runs made before the non-US group change are kept as "previous demos". */
     fun loadPreviousEtfRuns(ctx: Context, mode: DemoMode): List<DemoRun> = listOfNotNull(
         load(ctx, originalKey(mode, DemoStyle.ETF)),
-        if (mode == DemoMode.HYBRID) load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus") else null
+        load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus"),
+        load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus" + hybridSuffix(mode))
     ).sortedByDescending { it.started }
 
     private fun legacyStockKey(ctx: Context, mode: DemoMode): String {
@@ -170,7 +171,7 @@ internal object DemoStore {
     private fun hybridSuffix(mode: DemoMode) = if (mode == DemoMode.HYBRID) "_h2" else ""
 
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
-        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode)
+        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode) + "_s60"
         return legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode)
     }
 
