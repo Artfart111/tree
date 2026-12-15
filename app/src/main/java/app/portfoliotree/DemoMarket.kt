@@ -153,19 +153,25 @@ internal object DemoStore {
 
     private fun DemoRun.hasRetiredFund() = holdings.any { it.symbol == RETIRED_INDONESIA_FUND }
 
-    private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
-        if (style == DemoStyle.ETF) return originalKey(mode, style)
+    /** Key used before the 70-point stock rule. Those runs are kept as "previous demos". */
+    private fun legacyStockKey(ctx: Context, mode: DemoMode): String {
         val country = countryKey(mode)
         val previous = load(ctx, country)
         return if (previous?.hasRetiredFund() == true) "${country}_malaysia" else country
+    }
+
+    private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
+        if (style == DemoStyle.ETF) return originalKey(mode, style)
+        return legacyStockKey(ctx, mode) + "_score70"
     }
 
     fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(ctx, mode, style))
 
     fun loadPreviousStockRuns(ctx: Context, mode: DemoMode): List<DemoRun> = listOfNotNull(
         load(ctx, countryKey(mode))?.takeIf { it.hasRetiredFund() },
-        load(ctx, originalKey(mode, DemoStyle.STOCKS))
-    )
+        load(ctx, originalKey(mode, DemoStyle.STOCKS)),
+        load(ctx, legacyStockKey(ctx, mode))
+    ).distinctBy { it.started }
 
     private fun load(ctx: Context, key: String): DemoRun? = runCatching {
         val raw = prefs(ctx).getString(key, null) ?: return null

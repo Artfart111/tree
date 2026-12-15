@@ -287,7 +287,7 @@ private fun DemoScreen(activity: DemoActivity) {
             }
             Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (style == DemoStyle.STOCKS) {
-                Text("สหรัฐฯ ใช้หุ้นท็อป 3 ต่อเซกเตอร์ · นอกสหรัฐฯ ใช้ ETF ประเทศคะแนนสูงสุดกลุ่มละ 1 กอง ถ้ายังไม่มีคะแนนรายประเทศจะใช้ VEA หรือ VWO",
+                Text("สหรัฐฯ ใช้หุ้นท็อป 3 ต่อเซกเตอร์ (เฉพาะตัวที่คะแนน 70 ขึ้นไป) · นอกสหรัฐฯ ใช้ ETF ประเทศคะแนนสูงสุดกลุ่มละ 1 กอง ถ้ายังไม่มีคะแนนรายประเทศจะใช้ VEA หรือ VWO",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (scanBusy) Text(scanStatus ?: "กำลังโหลดคะแนนสินทรัพย์", style = MaterialTheme.typography.bodySmall)
