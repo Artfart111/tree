@@ -40,9 +40,9 @@ internal const val DEMO_MIN_ETF_SCORE = 60.0
 private class EtfCaps(val equity: Double, val sector: Double, val nonUs: Double, val gold: Double, val btc: Double, val bonds: Double)
 
 private fun DemoMode.etfCaps() = when (this) {
-    DemoMode.AGGRESSIVE -> EtfCaps(0.80, 0.20, 0.20, 0.12, 0.05, 0.12)
+    DemoMode.AGGRESSIVE -> EtfCaps(0.80, 0.20, 0.20, 0.07, 0.05, 0.12)
     DemoMode.HYBRID -> EtfCaps(0.65, 0.15, 0.15, 0.09, 0.03, 0.20)
-    DemoMode.DEFENSIVE -> EtfCaps(0.45, 0.10, 0.15, 0.07, 0.02, 0.30)
+    DemoMode.DEFENSIVE -> EtfCaps(0.45, 0.10, 0.15, 0.12, 0.02, 0.30)
 }
 
 private val demoUsSectorGroup = mapOf(
