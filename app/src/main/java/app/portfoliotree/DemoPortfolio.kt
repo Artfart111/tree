@@ -20,6 +20,19 @@ internal enum class DemoStyle(val label: String) { ETF("ETF"), STOCKS("หุ้
 internal const val DEMO_CASH = "USD"
 /** A stock is held only when its score is at least this; the sector weight is split among those that qualify (up to 3). */
 internal const val DEMO_MIN_STOCK_SCORE = 70.0
+/** A stock must also have a fundamentals score of at least this (stocks with no fundamentals data are excluded). */
+internal const val DEMO_MIN_FUND_SCORE = 50.0
+
+internal fun demoStockPasses(stock: StockRow, score: Double): Boolean =
+    score >= DEMO_MIN_STOCK_SCORE && (stock.fund ?: -1.0) >= DEMO_MIN_FUND_SCORE
+
+/** Weight multiplier by fundamentals score: 50-59 -> 1, 60-69 -> 1.5, 70+ -> 2. */
+internal fun demoFundMultiplier(fund: Double?): Double = when {
+    fund == null -> 1.0
+    fund >= 70.0 -> 2.0
+    fund >= 60.0 -> 1.5
+    else -> 1.0
+}
 internal val demoRegions = listOf("VOO", "VGK", "EWJ", "VWO")
 private val demoEquityGroups = mapOf(
     DemoGroup.GROWTH to listOf("XLK", "XLC", "XLY"),
@@ -150,11 +163,15 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                         val scoredSet = srow?.holdings.orEmpty().distinctBy { it.sym }
                             .mapNotNull { st -> st.scoreFor(weekly, sref)?.takeIf { it.isFinite() }?.let { st to it } }
                             .sortedByDescending { it.second }
-                        val picks = scoredSet.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
-                        if (picks.isNotEmpty()) picks.forEach { (st, sc) ->
-                            val w = minOf(weight / picks.size, mode.maxStock)
-                            waitingCash += weight / picks.size - w
-                            holdings += DemoHolding(st.sym, st.name, group, w, "ไทย SET50", sc)
+                        val picks = scoredSet.filter { demoStockPasses(it.first, it.second) }.take(3)
+                        if (picks.isNotEmpty()) {
+                            val mult = picks.map { demoFundMultiplier(it.first.fund) }
+                            picks.forEachIndexed { i, (st, sc) ->
+                                val share = weight * mult[i] / mult.sum()
+                                val w = minOf(share, mode.maxStock)
+                                waitingCash += share - w
+                                holdings += DemoHolding(st.sym, st.name, group, w, "ไทย SET50", sc)
+                            }
                         }
                         else { waitingCash += weight; if (scoredSet.isEmpty()) unfilled += "ไทย SET50" else belowScore += "ไทย SET50" }
                     } else holdings += if (bestCountry != null) {
@@ -171,15 +188,17 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                             if (stock.sym.isBlank() || !score.isFinite()) null else stock to score
                         }
                         .sortedWith(compareByDescending<Pair<StockRow, Double>> { it.second }.thenBy { it.first.sym })
-                    val top = scored.filter { it.second >= DEMO_MIN_STOCK_SCORE }.take(3)
+                    val top = scored.filter { demoStockPasses(it.first, it.second) }.take(3)
                     if (top.isEmpty()) {
                         waitingCash += weight
                         // No data at all is "unfilled"; data present but nothing reaches 70 is a deliberate cash slot.
                         if (scored.isEmpty()) unfilled += sector else belowScore += sector
                     } else {
-                        top.forEach { (stock, score) ->
-                            val w = minOf(weight / top.size, mode.maxStock)
-                            waitingCash += weight / top.size - w
+                        val mult = top.map { demoFundMultiplier(it.first.fund) }
+                        top.forEachIndexed { i, (stock, score) ->
+                            val share = weight * mult[i] / mult.sum()
+                            val w = minOf(share, mode.maxStock)
+                            waitingCash += share - w
                             holdings += DemoHolding(stock.sym, stock.name, group, w, sector, score)
                         }
                     }

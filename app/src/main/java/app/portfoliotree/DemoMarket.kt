@@ -173,7 +173,7 @@ internal object DemoStore {
 
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
         if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode) + "_s60g"
-        return legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode)
+        return legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode) + "_f50"
     }
 
     fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(ctx, mode, style))
@@ -183,7 +183,8 @@ internal object DemoStore {
         load(ctx, originalKey(mode, DemoStyle.STOCKS)),
         load(ctx, legacyStockKey(ctx, mode)),
         load(ctx, legacyStockKey(ctx, mode) + "_score70"),
-        if (mode == DemoMode.HYBRID) load(ctx, legacyStockKey(ctx, mode) + "_nonus20") else null
+        if (mode == DemoMode.HYBRID) load(ctx, legacyStockKey(ctx, mode) + "_nonus20") else null,
+        load(ctx, legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode))
     ).sortedByDescending { it.started }.distinctBy { it.started }
 
     private fun load(ctx: Context, key: String): DemoRun? = runCatching {
