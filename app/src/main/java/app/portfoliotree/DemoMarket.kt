@@ -158,7 +158,8 @@ internal object DemoStore {
     fun loadPreviousEtfRuns(ctx: Context, mode: DemoMode): List<DemoRun> = listOfNotNull(
         load(ctx, originalKey(mode, DemoStyle.ETF)),
         load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus"),
-        load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus" + hybridSuffix(mode))
+        load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus" + hybridSuffix(mode)),
+        load(ctx, originalKey(mode, DemoStyle.ETF) + "_nonus" + hybridSuffix(mode) + "_s60")
     ).sortedByDescending { it.started }
 
     private fun legacyStockKey(ctx: Context, mode: DemoMode): String {
@@ -171,7 +172,7 @@ internal object DemoStore {
     private fun hybridSuffix(mode: DemoMode) = if (mode == DemoMode.HYBRID) "_h2" else ""
 
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
-        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode) + "_s60"
+        if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode) + "_s60g"
         return legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode)
     }
 

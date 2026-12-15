@@ -40,9 +40,9 @@ internal const val DEMO_MIN_ETF_SCORE = 60.0
 private class EtfCaps(val equity: Double, val sector: Double, val nonUs: Double, val gold: Double, val btc: Double, val bonds: Double)
 
 private fun DemoMode.etfCaps() = when (this) {
-    DemoMode.AGGRESSIVE -> EtfCaps(0.80, 0.20, 0.20, 0.10, 0.05, 0.12)
-    DemoMode.HYBRID -> EtfCaps(0.65, 0.15, 0.15, 0.10, 0.03, 0.20)
-    DemoMode.DEFENSIVE -> EtfCaps(0.45, 0.10, 0.15, 0.10, 0.02, 0.30)
+    DemoMode.AGGRESSIVE -> EtfCaps(0.80, 0.20, 0.20, 0.12, 0.05, 0.12)
+    DemoMode.HYBRID -> EtfCaps(0.65, 0.15, 0.15, 0.09, 0.03, 0.20)
+    DemoMode.DEFENSIVE -> EtfCaps(0.45, 0.10, 0.15, 0.07, 0.02, 0.30)
 }
 
 private val demoUsSectorGroup = mapOf(
@@ -93,13 +93,17 @@ private fun demoEtfPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): 
         holdings += DemoHolding(sym, catalog.getValue(sym).sector, group, w, score = score(sym))
     }
     // Gold and Bitcoin: held only when they pass; weight grows with the score, up to their caps.
-    fun satellite(sym: String, name: String, group: DemoGroup, max: Double) {
-        val sc = score(sym) ?: return
-        if (sc < DEMO_MIN_ETF_SCORE) { below += name; return }
-        val w = max * (0.5 + (sc - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0)
+    fun satellite(sym: String, name: String, group: DemoGroup, max: Double, floor: Double = 0.0) {
+        val sc = score(sym)
+        if (sc == null || sc < DEMO_MIN_ETF_SCORE) {
+            // Below the score line: hold only the guaranteed minimum (gold), if there is one.
+            if (sc != null && floor > 0.0) holdings += DemoHolding(sym, name, group, floor, score = sc) else if (sc != null) below += name
+            return
+        }
+        val w = maxOf(floor, max * (0.5 + (sc - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0))
         holdings += DemoHolding(sym, name, group, w, score = sc)
     }
-    satellite("GLD", "ทองคำ", DemoGroup.GOLD, caps.gold)
+    satellite("GLD", "ทองคำ", DemoGroup.GOLD, caps.gold, 0.03)
     satellite("IBIT", "บิตคอยน์", DemoGroup.BITCOIN, caps.btc)
     // Whatever is left goes to bonds first (up to the cap), then cash.
     val left = (1.0 - holdings.sumOf { it.weight }).coerceAtLeast(0.0)
