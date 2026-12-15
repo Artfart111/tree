@@ -162,7 +162,7 @@ internal object DemoStore {
 
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
         if (style == DemoStyle.ETF) return originalKey(mode, style)
-        return legacyStockKey(ctx, mode) + "_score70"
+        return legacyStockKey(ctx, mode) + "_nonus20"
     }
 
     fun load(ctx: Context, mode: DemoMode, style: DemoStyle): DemoRun? = load(ctx, key(ctx, mode, style))
@@ -170,8 +170,9 @@ internal object DemoStore {
     fun loadPreviousStockRuns(ctx: Context, mode: DemoMode): List<DemoRun> = listOfNotNull(
         load(ctx, countryKey(mode))?.takeIf { it.hasRetiredFund() },
         load(ctx, originalKey(mode, DemoStyle.STOCKS)),
-        load(ctx, legacyStockKey(ctx, mode))
-    ).distinctBy { it.started }
+        load(ctx, legacyStockKey(ctx, mode)),
+        load(ctx, legacyStockKey(ctx, mode) + "_score70")
+    ).sortedByDescending { it.started }.distinctBy { it.started }
 
     private fun load(ctx: Context, key: String): DemoRun? = runCatching {
         val raw = prefs(ctx).getString(key, null) ?: return null
