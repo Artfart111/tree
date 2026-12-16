@@ -6,7 +6,7 @@ import kotlin.math.abs
 internal enum class DemoGroup(val label: String) {
     GROWTH("หุ้น Growth"), CORE("หุ้นนอก US"), DEFENSIVE("หุ้น Defensive"),
     BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์"),
-    CYCLICAL("หุ้นสหรัฐฯ อื่น ๆ")
+    CYCLICAL("หุ้นสหรัฐฯ อื่น ๆ"), DIVIDEND("ปันผล & Income")
 }
 
 internal enum class DemoMode(val label: String, val weights: List<Int>, val maxStock: Double) {
@@ -15,7 +15,9 @@ internal enum class DemoMode(val label: String, val weights: List<Int>, val maxS
     DEFENSIVE("Defensive", listOf(8, 15, 25, 25, 12, 8, 2, 5), 0.05)
 }
 
-internal enum class DemoStyle(val label: String) { ETF("ETF"), STOCKS("หุ้นท็อป 3") }
+internal enum class DemoStyle(val label: String) {
+    ETF("ETF"), STOCKS("หุ้นท็อป 3"), DIV_ETF("Dividend ETF"), DIV_STOCKS("หุ้น Dividend Top 10")
+}
 
 internal const val DEMO_CASH = "USD"
 /** A stock is held only when its score is at least this; the sector weight is split among those that qualify (up to 3). */
@@ -128,7 +130,133 @@ private fun demoEtfPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): 
     return DemoPortfolio(holdings, unfilled, below)
 }
 
+// ---- Dividend & income styles -------------------------------------------------------------
+private class DivCaps(val equity: Double, val gold: Double, val bonds: Double, val tech: Double)
+
+private fun DemoMode.divCaps() = when (this) {
+    DemoMode.AGGRESSIVE -> DivCaps(0.80, 0.07, 0.12, 0.15)
+    DemoMode.HYBRID -> DivCaps(0.65, 0.09, 0.20, 0.12)
+    DemoMode.DEFENSIVE -> DivCaps(0.45, 0.12, 0.30, 0.08)
+}
+
+/** Splits [budget] by [raw] weight; no item exceeds its cap in [cap]. Whatever cannot be placed is left out of the result. */
+private fun demoWaterFill(raw: Map<String, Double>, cap: Map<String, Double>, budgetIn: Double): Map<String, Double> {
+    val alloc = mutableMapOf<String, Double>()
+    var budget = budgetIn
+    var open = raw.keys.toMutableSet()
+    while (budget > 1e-9 && open.isNotEmpty()) {
+        val sum = open.sumOf { raw.getValue(it) }
+        val capped = open.filter { raw.getValue(it) / sum * budget >= cap.getValue(it) - alloc.getOrDefault(it, 0.0) - 1e-12 }
+        if (capped.isEmpty()) {
+            open.forEach { alloc[it] = alloc.getOrDefault(it, 0.0) + raw.getValue(it) / sum * budget }
+            budget = 0.0
+        } else {
+            for (sym in capped) {
+                val room = cap.getValue(sym) - alloc.getOrDefault(sym, 0.0)
+                alloc[sym] = alloc.getOrDefault(sym, 0.0) + room
+                budget -= room
+            }
+            open = open.filterNot { it in capped }.toMutableSet()
+        }
+    }
+    return alloc
+}
+
+/** Gold through IAUI (the income version), then bonds and cash for what is left. No Bitcoin in the dividend styles. */
+private fun demoDivTail(
+    holdings: MutableList<DemoHolding>, rows: Map<String, EtfRow>, caps: DivCaps, weekly: Boolean,
+    unfilled: MutableList<String>, below: MutableList<String>, waitingCash: Double
+) {
+    val catalog = FUND_ALL.associateBy { it.sym }
+    val sc = rows["IAUI"]?.scoreFor(weekly)?.takeIf { it.isFinite() }
+    if (sc == null) unfilled += "ทองคำ (IAUI)" else {
+        val w = if (sc < DEMO_MIN_ETF_SCORE) 0.03 else maxOf(0.03, caps.gold * (0.5 + (sc - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0))
+        holdings += DemoHolding("IAUI", "ทองคำ + ออปชัน (IAUI)", DemoGroup.GOLD, w, score = sc)
+    }
+    val left = (1.0 - holdings.sumOf { it.weight } - waitingCash).coerceAtLeast(0.0)
+    val bondSym = listOf("BND", "TLT").maxByOrNull { rows[it]?.scoreFor(weekly) ?: -1.0 } ?: "BND"
+    val bonds = minOf(left, caps.bonds)
+    if (bonds > 0.0) holdings += DemoHolding(bondSym, catalog.getValue(bondSym).sector, DemoGroup.BONDS, bonds, score = rows[bondSym]?.scoreFor(weekly))
+    val cash = left - bonds + waitingCash
+    if (cash > 1e-9) holdings += DemoHolding(DEMO_CASH, DemoGroup.CASH.label, DemoGroup.CASH, cash)
+}
+
+private fun demoDivEtfPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    val rows = scan?.rows.orEmpty().associateBy { it.sym }
+    val caps = mode.divCaps()
+    val holdings = mutableListOf<DemoHolding>()
+    val unfilled = mutableListOf<String>()
+    val below = mutableListOf<String>()
+    val raw = mutableMapOf<String, Double>()
+    val cap = mutableMapOf<String, Double>()
+    for (sym in listOf("SCHD", "SCHY", "GPIQ", "VNQ")) {
+        val name = FUND_DIVIDEND.first { it.sym == sym }.sector
+        val sc = rows[sym]?.scoreFor(weekly)?.takeIf { it.isFinite() }
+        if (sc == null) { unfilled += name; continue }
+        if (sc < DEMO_MIN_ETF_SCORE) { below += name; continue }
+        raw[sym] = sc - DEMO_MIN_ETF_SCORE + 1.0
+        cap[sym] = if (sym == "VNQ") 0.10 else 0.30
+    }
+    val alloc = demoWaterFill(raw, cap, caps.equity)
+    for ((sym, w) in alloc.entries.sortedByDescending { it.value }) {
+        if (w <= 0.0) continue
+        val name = FUND_DIVIDEND.first { it.sym == sym }.sector
+        val group = if (sym == "GPIQ") DemoGroup.GROWTH else DemoGroup.DIVIDEND
+        holdings += DemoHolding(sym, name, group, w, score = rows[sym]?.scoreFor(weekly))
+    }
+    demoDivTail(holdings, rows, caps, weekly, unfilled, below, 0.0)
+    return DemoPortfolio(holdings, unfilled, below)
+}
+
+private fun demoDivStocksPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    val rows = scan?.rows.orEmpty().associateBy { it.sym }
+    val caps = mode.divCaps()
+    val holdings = mutableListOf<DemoHolding>()
+    val unfilled = mutableListOf<String>()
+    val below = mutableListOf<String>()
+    // Tech exposure only through GPIQ (valuation from QQQ), sized like a satellite up to its cap.
+    var tech = 0.0
+    val gp = rows["GPIQ"]?.scoreFor(weekly)?.takeIf { it.isFinite() }
+    if (gp == null) unfilled += "เทคโนโลยี (GPIQ)"
+    else if (gp < DEMO_MIN_ETF_SCORE) below += "เทคโนโลยี (GPIQ)"
+    else {
+        tech = caps.tech * (0.5 + (gp - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0)
+        holdings += DemoHolding("GPIQ", FUND_DIVIDEND.first { it.sym == "GPIQ" }.sector, DemoGroup.GROWTH, tech, score = gp)
+    }
+    // Pool: top-10 holdings of the dividend funds, US tickers only, de-duplicated.
+    val sources = listOf("SCHD", "VYM", "VIG", "HDV", "VNQ")
+    val reits = rows["VNQ"]?.holdings.orEmpty().map { it.sym }.toSet()
+    val pool = sources.flatMap { rows[it]?.holdings.orEmpty() }
+        .filter { it.sym.isNotBlank() && !it.sym.contains('.') }.distinctBy { it.sym }
+    val ref = FundScore.median(pool.filter { it.sym !in reits }.mapNotNull { it.pe })
+    val refReit = FundScore.median(pool.filter { it.sym in reits }.mapNotNull { it.pe })
+    val scored = pool.mapNotNull { st ->
+        val sc = st.scoreFor(weekly, if (st.sym in reits) refReit ?: ref else ref)?.takeIf { it.isFinite() }
+        sc?.let { st to it }
+    }
+    val picks = scored.filter { (st, sc) ->
+        sc >= DEMO_MIN_STOCK_SCORE && (st.fund ?: -1.0) >= (if (st.sym in reits) 40.0 else DEMO_MIN_FUND_SCORE)
+    }.sortedWith(compareByDescending<Pair<StockRow, Double>> { it.second }.thenBy { it.first.sym }).take(10)
+    var waiting = 0.0
+    if (pool.isEmpty() || scored.isEmpty()) unfilled += "หุ้นปันผล"
+    else if (picks.isEmpty()) below += "หุ้นปันผล"
+    val budget = (caps.equity - tech).coerceAtLeast(0.0)
+    if (picks.isNotEmpty()) {
+        val mult = picks.map { demoFundMultiplier(it.first.fund) }
+        picks.forEachIndexed { i, (st, sc) ->
+            val share = budget * mult[i] / mult.sum()
+            val w = minOf(share, mode.maxStock)
+            waiting += share - w
+            holdings += DemoHolding(st.sym, st.name, DemoGroup.DIVIDEND, w, if (st.sym in reits) "REIT" else "", sc)
+        }
+    } else waiting += budget
+    demoDivTail(holdings, rows, caps, weekly, unfilled, below, waiting)
+    return DemoPortfolio(holdings, unfilled, below)
+}
+
 internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    if (style == DemoStyle.DIV_ETF) return demoDivEtfPortfolio(mode, scan, weekly)
+    if (style == DemoStyle.DIV_STOCKS) return demoDivStocksPortfolio(mode, scan, weekly)
     if (style == DemoStyle.ETF) return demoEtfPortfolio(mode, scan, weekly)
     val rows = scan?.rows.orEmpty().associateBy { it.sym }
     val catalog = FUND_ALL.associateBy { it.sym }

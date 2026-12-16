@@ -41,6 +41,21 @@ SET50_INDEX = ["^SET50.BK", "^SET.BK"]
 W_PE, W_FUND, W_EMA = 0.35, 0.35, 0.30
 
 
+# Dividend & income group (after bitcoin/gold/bonds in the app). Not part of the 11-sector ranking.
+DIV_PARENT = "DIV"
+DIVIDEND = [
+    ("SCHD", "ปันผลสหรัฐฯ", "ปันผลคุณภาพ สหรัฐฯ", ""),
+    ("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", ""),
+    ("VIG", "ปันผลสหรัฐฯ", "ปันผลเติบโต สหรัฐฯ", ""),
+    ("HDV", "ปันผลสหรัฐฯ", "ปันผลสูงคุณภาพ สหรัฐฯ", ""),
+    ("SCHY", "ปันผลต่างประเทศ", "ปันผลคุณภาพ ต่างประเทศ", ""),
+    ("VNQ", "ปันผลอสังหาฯ", "อสังหาฯ (REIT)", ""),
+    ("GPIQ", "Income", "เทคโนโลยี + ออปชันรับรายได้", "proxy:QQQ"),
+    ("IAUI", "Income", "ทอง + ออปชันรับรายได้", "proxy:GLD"),
+    ("QQQ", "อ้างอิง", "Nasdaq-100 (วัดความถูกแพงของ GPIQ)", "ref"),
+]
+
+
 def num(x):
     try:
         v = float(x)
@@ -172,7 +187,29 @@ def weighted(hs, key):
     return sv / sw if sw > 0 else None
 
 
-def etf(sym, alt, sector, other=False, intl=False, parent=""):
+def div_stats(sym, price):
+    """Real 12-month yield, 5-year growth of yearly dividends, years paid of the last 5 full years."""
+    try:
+        d = yf.Ticker(sym).dividends
+        if d is None or len(d) == 0:
+            return None, None, None
+        now = time.time()
+        ttm = sum(float(v) for t, v in d.items() if t.timestamp() > now - 365 * 86400)
+        yld = ttm / price if price and ttm > 0 else None
+        year = time.gmtime().tm_year
+        per = {}
+        for t, v in d.items():
+            per[t.year] = per.get(t.year, 0.0) + float(v)
+        years = sum(1 for y in range(year - 5, year) if per.get(y, 0) > 0)
+        a, b = per.get(year - 5, 0), per.get(year - 1, 0)
+        growth = (b / a) ** 0.25 - 1 if a > 0 and b > 0 else None
+        return yld, growth, float(years)
+    except Exception as ex:  # noqa: BLE001
+        print(f"  dividends {sym}: {ex}", file=sys.stderr)
+        return None, None, None
+
+
+def etf(sym, alt, sector, other=False, intl=False, parent="", kind=""):
     idx = sym
     if sym == "SET50":
         c = []
@@ -197,7 +234,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent=""):
     if sym == "SET50":
         for s_ in SET50_STOCKS:
             holdings.append(stock(s_, s_.replace(".BK", ""), 0.0))
-    elif not other:
+    elif not other and not kind.startswith("proxy:"):
         try:
             th = yf.Ticker(sym).funds_data.top_holdings
             for s, row in list(th.iterrows())[:10]:
@@ -213,10 +250,11 @@ def etf(sym, alt, sector, other=False, intl=False, parent=""):
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
         "upside": weighted(holdings, "upside"), "pe": pe_agg(holdings), "roe": weighted(holdings, "roe"),
         "yld": yld, "expense": exp, "score": total(None, dist, fund), "holdings": holdings,
-        "err": "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" if not holdings and not other else None,
+        "err": "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" if not holdings and not other and not kind.startswith("proxy:") else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund, "peRef": None, "factors": [],
         "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
+        **dict(zip(("dyld", "dgrow", "dyears"), div_stats(sym, price) if parent == DIV_PARENT and kind != "ref" else (None, None, None))),
     }
 
 
@@ -303,16 +341,18 @@ def load_macro():
 
 
 def main():
-    jobs = [(s, a, n, False, False, "") for s, a, n in SECTORS]
-    jobs += [(s, a, n, False, True, "") for s, a, n in INTL]
-    jobs += [(s, a, n, False, False, p) for s, a, n, p in COUNTRIES]
-    jobs += [(s, a, n, True, False, "") for s, a, n, _ in OTHERS]
+    jobs = [(s, a, n, False, False, "", "") for s, a, n in SECTORS]
+    jobs += [(s, a, n, False, True, "", "") for s, a, n in INTL]
+    jobs += [(s, a, n, False, False, p, "") for s, a, n, p in COUNTRIES]
+    jobs += [(s, a, n, True, False, "", "") for s, a, n, _ in OTHERS]
+    jobs += [(s, a, n, False, False, DIV_PARENT, k) for s, a, n, k in DIVIDEND]
+    dkinds = {s: k for s, _, _, k in DIVIDEND}
     kinds = {s: k for s, _, _, k in OTHERS}
     out, fails = [], 0
-    for idx, (s, a, n, other, intl, parent) in enumerate(jobs, 1):
+    for idx, (s, a, n, other, intl, parent, kind) in enumerate(jobs, 1):
         print(f"[{idx}/{len(jobs)}] {s} {n}", flush=True)
         try:
-            out.append(etf(s, a, n, other, intl, parent))
+            out.append(etf(s, a, n, other, intl, parent, kind))
         except Exception as e:  # noqa: BLE001
             fails += 1
             print(f"  failed: {e}", file=sys.stderr)
@@ -323,7 +363,7 @@ def main():
         sys.exit(f"too many failures ({fails}); keeping the previous data")
 
     sec_ref = median([r["pe"] for r in out if not r["other"] and not r["intl"] and not r["parent"]])
-    ctry_ref = {reg: median([r["pe"] for r in out if r["parent"] and r["alt"] == reg]) for reg in ("พัฒนาแล้ว", "ตลาดเกิดใหม่")}
+    ctry_ref = {reg: median([r["pe"] for r in out if r["parent"] and r["parent"] != DIV_PARENT and r["alt"] == reg]) for reg in ("พัฒนาแล้ว", "ตลาดเกิดใหม่")}
     m = load_macro()
     for r in out:
         if r["other"]:
@@ -335,9 +375,18 @@ def main():
             w = sum(p[1] for p in parts)
             r["score"] = sum(v * w_ for v, w_ in parts) / w if w > 0 else None
         elif r.get("price") is not None:
-            ref = ctry_ref.get(r["alt"]) if r["parent"] else sec_ref
+            ref = ctry_ref.get(r["alt"]) if r["parent"] and r["parent"] != DIV_PARENT else sec_ref
             r["peRef"] = ref
             r["score"] = total(pe_score(r["pe"], ref), r["emaDist"], r.get("fund"))
+    # Income funds borrow the valuation of what they hold (the app recomputes the final score the same way).
+    by = {r["sym"]: r for r in out}
+    for r in out:
+        k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
+        src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
+        if src and src.get("score") is not None and r.get("price") is not None:
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "score"):
+                r[f] = src.get(f)
+            r["err"] = "คะแนนความถูกแพงอ้างอิง " + src["sym"]
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:
         json.dump({"rows": out, "at": int(time.time() * 1000)}, f, ensure_ascii=False)

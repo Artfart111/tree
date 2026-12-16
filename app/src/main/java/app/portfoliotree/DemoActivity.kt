@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,7 +71,8 @@ private val groupColors = mapOf(
     DemoGroup.GROWTH to Color(0xFF245AB8), DemoGroup.CORE to Color(0xFF087E88),
     DemoGroup.DEFENSIVE to Color(0xFF23704E), DemoGroup.BONDS to Color(0xFF6B4BA8),
     DemoGroup.CASH to Color(0xFF6B7280), DemoGroup.GOLD to Color(0xFFAA7515),
-    DemoGroup.BITCOIN to Color(0xFFBD562B), DemoGroup.CYCLICAL to Color(0xFF5C7A29)
+    DemoGroup.BITCOIN to Color(0xFFBD562B), DemoGroup.CYCLICAL to Color(0xFF5C7A29),
+    DemoGroup.DIVIDEND to Color(0xFFB0457A)
 )
 
 class DemoActivity : ComponentActivity() {
@@ -106,7 +108,11 @@ private fun DemoScreen(activity: DemoActivity) {
     val mode = picked ?: regime?.mode ?: DemoMode.HYBRID
     var run by remember(mode, style) { mutableStateOf(DemoStore.load(activity, mode, style)) }
     val previousRuns = remember(mode, style) {
-        if (style == DemoStyle.STOCKS) DemoStore.loadPreviousStockRuns(activity, mode) else DemoStore.loadPreviousEtfRuns(activity, mode)
+        when (style) {
+            DemoStyle.STOCKS -> DemoStore.loadPreviousStockRuns(activity, mode)
+            DemoStyle.ETF -> DemoStore.loadPreviousEtfRuns(activity, mode)
+            else -> emptyList()
+        }
     }
     var showPreviousRun by rememberSaveable(mode, style) {
         mutableStateOf(run == null && resume == DemoSelection(mode, style) && previousRuns.isNotEmpty())
@@ -273,7 +279,7 @@ private fun DemoScreen(activity: DemoActivity) {
             }
         }
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DemoStyle.entries.forEach { kind ->
                     FilterChip(
                         selected = kind == style, onClick = {
@@ -288,6 +294,14 @@ private fun DemoScreen(activity: DemoActivity) {
             Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (style == DemoStyle.ETF) {
                 Text("ถือเฉพาะ ETF ที่คะแนน 60 ขึ้นไป ยิ่งคะแนนเกิน 60 มากยิ่งได้น้ำหนักมาก ส่วนที่ไม่มีตัวเข้าเกณฑ์จะไปพันธบัตรและเงินสด",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (style == DemoStyle.DIV_ETF) {
+                Text("ถือกองปันผล SCHD · SCHY · GPIQ (เทคโนโลยี) · VNQ (อสังหาฯ สูงสุด 10%) เฉพาะคะแนน 60 ขึ้นไป กองละไม่เกิน 30% · ทองคำผ่าน IAUI 7/9/12% (ขั้นต่ำ 3%) · ไม่มีบิตคอยน์ ที่เหลือพันธบัตรและเงินสด",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (style == DemoStyle.DIV_STOCKS) {
+                Text("เลือกหุ้นสหรัฐฯ สูงสุด 10 ตัวจากหุ้นท็อป 10 ในกอง SCHD VYM VIG HDV VNQ (คะแนนรวม 70+ พื้นฐาน 50+ ส่วน REIT พื้นฐาน 40+) · เทคโนโลยีผ่าน GPIQ ไม่เกิน 15/12/8% · ทองคำผ่าน IAUI · ที่เหลือพันธบัตรและเงินสด",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (style == DemoStyle.STOCKS) {

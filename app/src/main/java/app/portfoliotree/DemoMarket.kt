@@ -172,6 +172,7 @@ internal object DemoStore {
     private fun hybridSuffix(mode: DemoMode) = if (mode == DemoMode.HYBRID) "_h2" else ""
 
     private fun key(ctx: Context, mode: DemoMode, style: DemoStyle): String {
+        if (style == DemoStyle.DIV_ETF || style == DemoStyle.DIV_STOCKS) return originalKey(mode, style) + "_v1"
         if (style == DemoStyle.ETF) return originalKey(mode, style) + "_nonus" + hybridSuffix(mode) + "_s60g"
         return legacyStockKey(ctx, mode) + "_nonus20" + hybridSuffix(mode) + "_f50c"
     }
