@@ -248,7 +248,7 @@ private fun DemoScreen(activity: DemoActivity) {
                     FilterChip(selected = months == period, onClick = { months = period }, label = { Text("$period เดือน") })
                 }
             }
-            Text("สมมติว่าถือพอร์ตที่จัดวันนี้ตลอดช่วงที่เลือก · ผลจากราคาใน USD", style = MaterialTheme.typography.bodySmall)
+            Text("สมมติว่าถือพอร์ตที่จัดวันนี้ตลอดช่วงที่เลือก · รวมเงินปันผล (รับเป็นเงินสด ไม่ลงทุนซ้ำ) · ผลจากราคาใน USD", style = MaterialTheme.typography.bodySmall)
             selectedPeriod?.let { Text("${it.from} ถึง ${it.to}", style = MaterialTheme.typography.bodySmall) }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (alternative in DemoMode.entries) {
@@ -266,6 +266,7 @@ private fun DemoScreen(activity: DemoActivity) {
                             Text(alternative.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                             if (result != null) {
                                 DemoValue(result)
+                                results[alternative]?.dividend?.let { Text("ปันผล ${pctText(it * 100)}", style = MaterialTheme.typography.labelSmall) }
                                 if (amountValue != null) {
                                     Text(signedDemoBaht(result * amountValue), style = MaterialTheme.typography.bodySmall)
                                 }
@@ -347,7 +348,10 @@ private fun DemoScreen(activity: DemoActivity) {
                         Text("เริ่ม ${began.format(DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm"))} · ${mode.label} · ${style.label}",
                             style = MaterialTheme.typography.bodySmall)
                         if (live == null) Text(if (priceBusy) "กำลังอัปเดตราคา" else "ราคาอัปเดตไม่ครบ", style = MaterialTheme.typography.bodySmall)
-                        else DemoValue(live)
+                        else {
+                            DemoValue(live)
+                            latestPrices?.let { Text("ในนี้เป็นปันผล ${pctText(currentRun.dividendChange(it, now) * 100)}", style = MaterialTheme.typography.bodySmall) }
+                        }
                         if (capital != null) {
                             Text("เงินต้นเดโม ${demoBaht(capital)}", style = MaterialTheme.typography.bodySmall)
                             if (live != null) {

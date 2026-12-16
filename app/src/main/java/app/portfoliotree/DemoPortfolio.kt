@@ -362,7 +362,9 @@ internal data class DemoChart(
     val quoteDay: LocalDate,
     val quote: Double,
     val currency: String,
-    val splits: Map<LocalDate, Double> = emptyMap()
+    val splits: Map<LocalDate, Double> = emptyMap(),
+    /** Cash dividend per share by ex-date (same price basis as [closes]). */
+    val dividends: Map<LocalDate, Double> = emptyMap()
 ) {
     fun onOrBefore(day: LocalDate): Double? {
         val match = closes.keys.lastOrNull { it <= day } ?: return null
@@ -459,18 +461,34 @@ internal data class DemoPrices(val charts: Map<String, DemoChart>, val fx: Map<S
     }
 }
 
-internal data class DemoPeriod(val from: LocalDate, val to: LocalDate, val value: Double?)
+/** [value] is the total return including dividends (paid out as cash, not reinvested); [dividend] is the part from dividends. */
+internal data class DemoPeriod(val from: LocalDate, val to: LocalDate, val value: Double?, val dividend: Double? = null)
+
+/** Dividends paid between ex-dates (from, to], as a fraction of the starting price, converted at the end rate. */
+internal fun DemoPrices.dividendReturn(symbol: String, from: LocalDate, to: LocalDate, before: DemoMark, after: DemoMark, split: Double = 1.0): Double {
+    val total = charts[symbol]?.dividends.orEmpty().filterKeys { it > from && it <= to }.values.sum()
+    if (total <= 0.0 || before.price <= 0.0 || before.fx <= 0.0) return 0.0
+    return total * split * after.fx / (before.price * before.fx)
+}
 
 internal fun demoHistorical(
     portfolio: DemoPortfolio, prices: DemoPrices, months: Int, end: LocalDate
 ): DemoPeriod {
     val start = end.minusMonths(months.toLong())
-    val change = demoReturn(portfolio.holdings) { symbol ->
+    var dividend = 0.0
+    val price = demoReturn(portfolio.holdings) { symbol ->
         val before = prices.mark(symbol, start, historical = true) ?: return@demoReturn null
         val after = prices.mark(symbol, end, historical = true) ?: return@demoReturn null
         (after.price * after.fx) / (before.price * before.fx)
     }
-    return DemoPeriod(start, end, change)
+    if (price != null) {
+        for ((symbol, positions) in portfolio.holdings.groupBy { it.symbol }) {
+            val before = prices.mark(symbol, start, historical = true) ?: continue
+            val after = prices.mark(symbol, end, historical = true) ?: continue
+            dividend += positions.sumOf { it.weight } * prices.dividendReturn(symbol, start, end, before, after)
+        }
+    }
+    return DemoPeriod(start, end, price?.plus(dividend), if (price != null) dividend else null)
 }
 
 internal data class DemoRun(
@@ -481,10 +499,25 @@ internal data class DemoRun(
 )
 
 internal fun DemoRun.change(prices: DemoPrices, now: LocalDate): Double? =
-    demoReturn(holdings) { symbol -> liveRatio(symbol, prices, now) }
+    demoReturn(holdings) { symbol -> liveRatio(symbol, prices, now) }?.plus(dividendChange(prices, now))
+
+/** Dividends paid since the run started (ex-date after the start quote), as a share of the portfolio. */
+internal fun DemoRun.dividendChange(prices: DemoPrices, now: LocalDate): Double =
+    holdings.groupBy { it.symbol }.entries.sumOf { (symbol, positions) ->
+        positions.sumOf { it.weight } * liveDividend(symbol, prices, now)
+    }
+
+private fun DemoRun.liveDividend(symbol: String, prices: DemoPrices, now: LocalDate): Double {
+    val before = base[symbol] ?: return 0.0
+    val after = prices.mark(symbol, now, historical = false) ?: return 0.0
+    if (after.date < before.date) return 0.0
+    val split = prices.charts[symbol]?.splits.orEmpty().filterKeys { it > before.date && it <= after.date }
+        .values.fold(1.0) { total, ratio -> total * ratio }
+    return prices.dividendReturn(symbol, before.date, after.date, before, after, split)
+}
 
 internal fun DemoRun.holdingChange(symbol: String, prices: DemoPrices, now: LocalDate): Double? =
-    liveRatio(symbol, prices, now)?.minus(1.0)
+    liveRatio(symbol, prices, now)?.minus(1.0)?.plus(liveDividend(symbol, prices, now))
 
 private fun DemoRun.liveRatio(symbol: String, prices: DemoPrices, now: LocalDate): Double? {
     val before = base[symbol] ?: return null

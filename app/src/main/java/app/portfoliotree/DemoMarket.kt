@@ -32,7 +32,7 @@ internal object DemoMarket {
     }
 
     private fun parseChart(symbol: String): DemoChart {
-        val root = YF.chart(symbol, "2y", "1d", "&events=splits")
+        val root = YF.chart(symbol, "2y", "1d", "&events=div%7Csplits")
         val meta = root.getJSONObject("meta")
         val zone = ZoneId.of(meta.optString("exchangeTimezoneName", "UTC"))
         fun date(epoch: Long) = Instant.ofEpochSecond(epoch).atZone(zone).toLocalDate()
@@ -57,8 +57,20 @@ internal object DemoMarket {
                 splits[day] = (splits[day] ?: 1.0) * ratio
             }
         }
+        val dividends = mutableMapOf<LocalDate, Double>()
+        root.optJSONObject("events")?.optJSONObject("dividends")?.let { d ->
+            d.keys().forEach { key ->
+                val o = d.optJSONObject(key) ?: return@forEach
+                val amount = o.optDouble("amount")
+                val timestamp = o.optLong("date")
+                if (amount.isFinite() && amount > 0 && timestamp > 0) {
+                    val day = date(timestamp)
+                    dividends[day] = (dividends[day] ?: 0.0) + amount
+                }
+            }
+        }
         val currency = meta.optString("currency").trim()
-        return DemoChart(bars, quoteDay, quote, currency, splits)
+        return DemoChart(bars, quoteDay, quote, currency, splits, dividends)
     }
 
     private suspend fun chart(symbol: String): DemoChart? = withContext(Dispatchers.IO) {
