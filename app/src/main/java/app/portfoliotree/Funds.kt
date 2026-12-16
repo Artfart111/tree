@@ -137,9 +137,9 @@ val FUND_COUNTRIES = listOf(
 internal const val DIV_PARENT = "DIV"
 val FUND_DIVIDEND = listOf(
     SectorEtf("SCHD", "ปันผลสหรัฐฯ", "ปันผลคุณภาพ สหรัฐฯ", parent = DIV_PARENT),
-    SectorEtf("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", parent = DIV_PARENT),
-    SectorEtf("VIG", "ปันผลสหรัฐฯ", "ปันผลเติบโต สหรัฐฯ", parent = DIV_PARENT),
-    SectorEtf("HDV", "ปันผลสหรัฐฯ", "ปันผลสูงคุณภาพ สหรัฐฯ", parent = DIV_PARENT),
+    SectorEtf("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", kind = "ref", parent = DIV_PARENT),
+    SectorEtf("VIG", "ปันผลสหรัฐฯ", "ปันผลเติบโต สหรัฐฯ", kind = "ref", parent = DIV_PARENT),
+    SectorEtf("HDV", "ปันผลสหรัฐฯ", "ปันผลสูงคุณภาพ สหรัฐฯ", kind = "ref", parent = DIV_PARENT),
     SectorEtf("SCHY", "ปันผลต่างประเทศ", "ปันผลคุณภาพ ต่างประเทศ", parent = DIV_PARENT),
     SectorEtf("VNQ", "ปันผลอสังหาฯ", "อสังหาฯ (REIT)", parent = DIV_PARENT),
     // Income funds: valuation (cheap/expensive) is taken from the fund they hold, because option income distorts their own numbers.
@@ -147,6 +147,8 @@ val FUND_DIVIDEND = listOf(
     SectorEtf("IAUI", "Income", "ทอง + ออปชันรับรายได้", kind = "proxy:GLD", parent = DIV_PARENT),
     SectorEtf("QQQ", "อ้างอิง", "Nasdaq-100 (วัดความถูกแพงของ GPIQ)", kind = "ref", parent = DIV_PARENT)
 )
+/** Rows fetched only for calculations (QQQ for GPIQ, VYM/VIG/HDV for the Top 10 stock pool); not shown in the scanner list. */
+internal val DIV_HIDDEN: Set<String> = FUND_DIVIDEND.filter { it.kind == "ref" }.map { it.sym }.toSet()
 internal fun SectorEtf.isProxy() = kind.startsWith("proxy:")
 
 val FUND_ALL = FUND_SECTORS + FUND_INTL + FUND_COUNTRIES + FUND_OTHERS + FUND_DIVIDEND
@@ -810,8 +812,7 @@ object FundScanner {
             if (src == null || src.score == null || row.price == null) row else row.copy(
                 pe = src.pe, peRef = src.peRef, fund = src.fund, roe = src.roe, de = src.de, margin = src.margin, growth = src.growth,
                 ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW,
-                factors = src.factors, score = src.score,
-                err = "คะแนนความถูกแพงอ้างอิง " + src.sym
+                factors = src.factors, score = src.score
             )
         }
     }
@@ -1021,7 +1022,7 @@ private fun FundList(
     onRefresh: () -> Unit, onOpen: (String) -> Unit
 ) {
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
-    val divRows = scan?.rows?.filter { it.parent == DIV_PARENT }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
+    val divRows = scan?.rows?.filter { it.parent == DIV_PARENT && it.sym !in DIV_HIDDEN }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val others = scan?.rows?.filter { it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {

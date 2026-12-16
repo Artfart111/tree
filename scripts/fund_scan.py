@@ -45,9 +45,9 @@ W_PE, W_FUND, W_EMA = 0.35, 0.35, 0.30
 DIV_PARENT = "DIV"
 DIVIDEND = [
     ("SCHD", "ปันผลสหรัฐฯ", "ปันผลคุณภาพ สหรัฐฯ", ""),
-    ("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", ""),
-    ("VIG", "ปันผลสหรัฐฯ", "ปันผลเติบโต สหรัฐฯ", ""),
-    ("HDV", "ปันผลสหรัฐฯ", "ปันผลสูงคุณภาพ สหรัฐฯ", ""),
+    ("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", "ref"),
+    ("VIG", "ปันผลสหรัฐฯ", "ปันผลเติบโต สหรัฐฯ", "ref"),
+    ("HDV", "ปันผลสหรัฐฯ", "ปันผลสูงคุณภาพ สหรัฐฯ", "ref"),
     ("SCHY", "ปันผลต่างประเทศ", "ปันผลคุณภาพ ต่างประเทศ", ""),
     ("VNQ", "ปันผลอสังหาฯ", "อสังหาฯ (REIT)", ""),
     ("GPIQ", "Income", "เทคโนโลยี + ออปชันรับรายได้", "proxy:QQQ"),
@@ -386,7 +386,6 @@ def main():
         if src and src.get("score") is not None and r.get("price") is not None:
             for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "score"):
                 r[f] = src.get(f)
-            r["err"] = "คะแนนความถูกแพงอ้างอิง " + src["sym"]
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:
         json.dump({"rows": out, "at": int(time.time() * 1000)}, f, ensure_ascii=False)
