@@ -298,11 +298,11 @@ private fun DemoScreen(activity: DemoActivity) {
                     style = MaterialTheme.typography.bodySmall)
             }
             if (style == DemoStyle.DIV_ETF) {
-                Text("ถือกองปันผล SCHD · SCHY · GPIQ (เทคโนโลยี) · VNQ (อสังหาฯ สูงสุด 10%) เฉพาะคะแนน 60 ขึ้นไป กองละไม่เกิน 30% · ทองคำผ่าน IAUI 7/9/12% (ขั้นต่ำ 3%) · ไม่มีบิตคอยน์ ที่เหลือพันธบัตรและเงินสด",
+                Text("ถือกองปันผล SCHD · VYMI (ต่างประเทศ) · GPIQ (เทคโนโลยี) · VNQ (อสังหาฯ สูงสุด 10%) เฉพาะคะแนน 60 ขึ้นไป กองละไม่เกิน 30% · ทองคำผ่าน IAUI 7/9/12% (ขั้นต่ำ 3%) · ไม่มีบิตคอยน์ ที่เหลือพันธบัตรและเงินสด",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (style == DemoStyle.DIV_STOCKS) {
-                Text("เลือกหุ้นสหรัฐฯ สูงสุด 10 ตัวจากหุ้นท็อป 10 ในกอง SCHD VYM VIG HDV VNQ (คะแนนรวม 70+ พื้นฐาน 50+ ส่วน REIT พื้นฐาน 40+) · เทคโนโลยีผ่าน GPIQ ไม่เกิน 15/12/8% · ทองคำผ่าน IAUI · ที่เหลือพันธบัตรและเงินสด",
+                Text("เลือกหุ้นสหรัฐฯ สูงสุด 10 ตัวจากหุ้นท็อป 10 ในกอง SCHD VYM VIG HDV VNQ (คะแนนรวม 70+ พื้นฐาน 50+ ส่วน REIT พื้นฐาน 40+) · เทคโนโลยีผ่าน GPIQ และหุ้นต่างประเทศผ่าน VYMI อย่างละไม่เกิน 15/12/8% · ทองคำผ่าน IAUI · ที่เหลือพันธบัตรและเงินสด",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (style == DemoStyle.STOCKS) {

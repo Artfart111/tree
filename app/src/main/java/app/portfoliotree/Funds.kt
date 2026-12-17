@@ -140,7 +140,7 @@ val FUND_DIVIDEND = listOf(
     SectorEtf("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", kind = "ref", parent = DIV_PARENT),
     SectorEtf("VIG", "ปันผลสหรัฐฯ", "ปันผลเติบโต สหรัฐฯ", kind = "ref", parent = DIV_PARENT),
     SectorEtf("HDV", "ปันผลสหรัฐฯ", "ปันผลสูงคุณภาพ สหรัฐฯ", kind = "ref", parent = DIV_PARENT),
-    SectorEtf("SCHY", "ปันผลต่างประเทศ", "ปันผลคุณภาพ ต่างประเทศ", parent = DIV_PARENT),
+    SectorEtf("VYMI", "ปันผลต่างประเทศ", "ปันผลสูง ต่างประเทศ", parent = DIV_PARENT),
     SectorEtf("VNQ", "ปันผลอสังหาฯ", "อสังหาฯ (REIT)", parent = DIV_PARENT),
     // Income funds: valuation (cheap/expensive) is taken from the fund they hold, because option income distorts their own numbers.
     SectorEtf("GPIQ", "Income", "เทคโนโลยี + ออปชันรับรายได้", kind = "proxy:QQQ", parent = DIV_PARENT),
@@ -180,7 +180,7 @@ data class EtfRow(
 data class FundScan(val rows: List<EtfRow>, val at: Long)
 
 internal fun FundScan?.needsRefresh(): Boolean =
-    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND } || rows.none { it.sym == "GPIQ" }
+    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND } || rows.none { it.sym == "VYMI" }
 
 private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
@@ -849,7 +849,7 @@ object FundScanner {
         if (running) return@withContext "กำลังดึงข้อมูลอยู่แล้ว"
         progress("กำลังโหลดข้อมูลล่าสุด…")
         val remote = cloud()
-        if (remote != null && System.currentTimeMillis() - remote.second.at < CLOUD_MAX_AGE && remote.second.rows.any { it.sym == "GPIQ" }) {
+        if (remote != null && System.currentTimeMillis() - remote.second.at < CLOUD_MAX_AGE && remote.second.rows.any { it.sym == "VYMI" }) {
             val local = FundStore.load(c)
             if (local == null || remote.second.at > local.at) FundStore.saveRaw(c, remote.first)
             return@withContext null

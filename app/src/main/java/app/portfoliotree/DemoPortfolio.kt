@@ -189,7 +189,7 @@ private fun demoDivEtfPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean
     val below = mutableListOf<String>()
     val raw = mutableMapOf<String, Double>()
     val cap = mutableMapOf<String, Double>()
-    for (sym in listOf("SCHD", "SCHY", "GPIQ", "VNQ")) {
+    for (sym in listOf("SCHD", "VYMI", "GPIQ", "VNQ")) {
         val name = FUND_DIVIDEND.first { it.sym == sym }.sector
         val sc = rows[sym]?.scoreFor(weekly)?.takeIf { it.isFinite() }
         if (sc == null) { unfilled += name; continue }
@@ -223,6 +223,15 @@ private fun demoDivStocksPortfolio(mode: DemoMode, scan: FundScan?, weekly: Bool
         tech = caps.tech * (0.5 + (gp - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0)
         holdings += DemoHolding("GPIQ", FUND_DIVIDEND.first { it.sym == "GPIQ" }.sector, DemoGroup.GROWTH, tech, score = gp)
     }
+    // Non-US dividends through VYMI as one fund (its holdings are multi-currency), sized like GPIQ up to the same cap.
+    var foreign = 0.0
+    val vy = rows["VYMI"]?.scoreFor(weekly)?.takeIf { it.isFinite() }
+    if (vy == null) unfilled += "ปันผลต่างประเทศ (VYMI)"
+    else if (vy < DEMO_MIN_ETF_SCORE) below += "ปันผลต่างประเทศ (VYMI)"
+    else {
+        foreign = caps.tech * (0.5 + (vy - DEMO_MIN_ETF_SCORE) / 80.0).coerceIn(0.5, 1.0)
+        holdings += DemoHolding("VYMI", FUND_DIVIDEND.first { it.sym == "VYMI" }.sector, DemoGroup.CORE, foreign, score = vy)
+    }
     // Pool: top-10 holdings of the dividend funds, US tickers only, de-duplicated.
     val sources = listOf("SCHD", "VYM", "VIG", "HDV", "VNQ")
     val reits = rows["VNQ"]?.holdings.orEmpty().map { it.sym }.toSet()
@@ -240,7 +249,7 @@ private fun demoDivStocksPortfolio(mode: DemoMode, scan: FundScan?, weekly: Bool
     var waiting = 0.0
     if (pool.isEmpty() || scored.isEmpty()) unfilled += "หุ้นปันผล"
     else if (picks.isEmpty()) below += "หุ้นปันผล"
-    val budget = (caps.equity - tech).coerceAtLeast(0.0)
+    val budget = (caps.equity - tech - foreign).coerceAtLeast(0.0)
     if (picks.isNotEmpty()) {
         val mult = picks.map { demoFundMultiplier(it.first.fund) }
         picks.forEachIndexed { i, (st, sc) ->
