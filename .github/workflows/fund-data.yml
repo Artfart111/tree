@@ -13,6 +13,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: fund-data-publish
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -30,12 +34,20 @@ jobs:
       - name: Scan funds
         run: python scripts/fund_scan.py
 
-      - name: Publish to the fund-data branch
+      - name: Publish to the fund-data branch (keeps stocks.json)
         run: |
-          mkdir out && mv funds.json out/ && cd out
-          git init -q -b fund-data
-          git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
-          git add funds.json
-          git commit -qm "Fund data $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" fund-data
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+          URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}"
+          for n in 1 2 3; do
+            rm -rf out
+            git clone -q --depth 1 --branch fund-data "$URL" out || { mkdir out && git -C out init -q -b fund-data && git -C out remote add origin "$URL"; }
+            cp funds.json out/
+            cd out
+            git add funds.json
+            git commit -qm "Fund data $(date -u +%Y-%m-%dT%H:%MZ)" || true
+            git push origin fund-data && exit 0
+            cd ..
+            sleep 10
+          done
+          exit 1
