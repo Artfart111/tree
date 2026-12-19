@@ -6,7 +6,8 @@ import kotlin.math.abs
 internal enum class DemoGroup(val label: String) {
     GROWTH("หุ้น Growth"), CORE("หุ้นนอก US"), DEFENSIVE("หุ้น Defensive"),
     BONDS("พันธบัตร"), CASH("เงินสด USD"), GOLD("ทองคำ"), BITCOIN("บิตคอยน์"),
-    CYCLICAL("หุ้นสหรัฐฯ อื่น ๆ"), DIVIDEND("ปันผล & Income")
+    CYCLICAL("หุ้นสหรัฐฯ อื่น ๆ"), DIVIDEND("ปันผล & Income"),
+    CUSTOM_ETF("ETF ที่เลือกเอง"), CUSTOM_STOCK("หุ้นที่เลือกเอง")
 }
 
 internal enum class DemoMode(val label: String, val weights: List<Int>, val maxStock: Double) {
@@ -16,7 +17,7 @@ internal enum class DemoMode(val label: String, val weights: List<Int>, val maxS
 }
 
 internal enum class DemoStyle(val label: String) {
-    ETF("ETF"), STOCKS("หุ้นท็อป 3"), DIV_ETF("Dividend ETF"), DIV_STOCKS("หุ้น Dividend Top 10")
+    CUSTOM("Custom"), ETF("ETF"), STOCKS("หุ้นท็อป 3"), DIV_ETF("Dividend ETF"), DIV_STOCKS("หุ้น Dividend Top 10")
 }
 
 internal const val DEMO_CASH = "USD"
@@ -263,7 +264,52 @@ private fun demoDivStocksPortfolio(mode: DemoMode, scan: FundScan?, weekly: Bool
     return DemoPortfolio(holdings, unfilled, below)
 }
 
+/**
+ * Custom style: the user only picks funds and stocks. ETFs need a score of 60+; stocks 70+ with fundamentals 50+.
+ * Weight follows the score above the bar, capped per holding; the rest goes to bonds, then cash.
+ */
+private fun demoCustomPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    val rows = scan?.rows.orEmpty()
+    val picks = rows.filter { it.parent == CUSTOM_PARENT }
+    val caps = mode.divCaps()
+    val holdings = mutableListOf<DemoHolding>()
+    val unfilled = mutableListOf<String>()
+    val below = mutableListOf<String>()
+    if (picks.isEmpty()) {
+        unfilled += "ยังไม่ได้เลือกหุ้น/ETF (เพิ่มในหน้าสแกน)"
+        return DemoPortfolio(emptyList(), unfilled, below)
+    }
+    val raw = mutableMapOf<String, Double>()
+    val cap = mutableMapOf<String, Double>()
+    for (r in picks) {
+        val sc = r.scoreFor(weekly)?.takeIf { it.isFinite() && r.price != null }
+        val isStock = r.alt == "หุ้น"
+        if (sc == null) { below += r.sym + " (ไม่มีข้อมูล)"; continue }
+        val bar = if (isStock) DEMO_MIN_STOCK_SCORE else DEMO_MIN_ETF_SCORE
+        val fundOk = !isStock || (r.fund ?: -1.0) >= DEMO_MIN_FUND_SCORE
+        if (sc < bar || !fundOk) { below += r.sym; continue }
+        raw[r.sym] = (sc - bar + 1.0) * (if (isStock) demoFundMultiplier(r.fund) else 1.0)
+        cap[r.sym] = if (isStock) mode.maxStock else 0.30
+    }
+    val alloc = demoWaterFill(raw, cap, caps.equity)
+    for ((sym, w) in alloc.entries.sortedByDescending { it.value }) {
+        if (w <= 0.0) continue
+        val r = picks.first { it.sym == sym }
+        val stock = r.alt == "หุ้น"
+        holdings += DemoHolding(sym, r.sector, if (stock) DemoGroup.CUSTOM_STOCK else DemoGroup.CUSTOM_ETF, w, score = r.scoreFor(weekly))
+    }
+    val byRow = rows.associateBy { it.sym }
+    val left = (1.0 - holdings.sumOf { it.weight }).coerceAtLeast(0.0)
+    val bondSym = listOf("BND", "TLT").maxByOrNull { byRow[it]?.scoreFor(weekly) ?: -1.0 } ?: "BND"
+    val bonds = minOf(left, caps.bonds)
+    if (bonds > 1e-9) holdings += DemoHolding(bondSym, FUND_ALL.first { it.sym == bondSym }.sector, DemoGroup.BONDS, bonds, score = byRow[bondSym]?.scoreFor(weekly))
+    val cash = left - bonds
+    if (cash > 1e-9) holdings += DemoHolding(DEMO_CASH, DemoGroup.CASH.label, DemoGroup.CASH, cash)
+    return DemoPortfolio(holdings, unfilled, below)
+}
+
 internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, weekly: Boolean): DemoPortfolio {
+    if (style == DemoStyle.CUSTOM) return demoCustomPortfolio(mode, scan, weekly)
     if (style == DemoStyle.DIV_ETF) return demoDivEtfPortfolio(mode, scan, weekly)
     if (style == DemoStyle.DIV_STOCKS) return demoDivStocksPortfolio(mode, scan, weekly)
     if (style == DemoStyle.ETF) return demoEtfPortfolio(mode, scan, weekly)

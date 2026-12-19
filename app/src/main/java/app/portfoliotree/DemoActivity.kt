@@ -72,7 +72,8 @@ private val groupColors = mapOf(
     DemoGroup.DEFENSIVE to Color(0xFF23704E), DemoGroup.BONDS to Color(0xFF6B4BA8),
     DemoGroup.CASH to Color(0xFF6B7280), DemoGroup.GOLD to Color(0xFFAA7515),
     DemoGroup.BITCOIN to Color(0xFFBD562B), DemoGroup.CYCLICAL to Color(0xFF5C7A29),
-    DemoGroup.DIVIDEND to Color(0xFFB0457A)
+    DemoGroup.DIVIDEND to Color(0xFFB0457A),
+    DemoGroup.CUSTOM_ETF to Color(0xFF0F766E), DemoGroup.CUSTOM_STOCK to Color(0xFF9A3412)
 )
 
 class DemoActivity : ComponentActivity() {
@@ -295,6 +296,10 @@ private fun DemoScreen(activity: DemoActivity) {
             Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (style == DemoStyle.ETF) {
                 Text("ถือเฉพาะ ETF ที่คะแนน 60 ขึ้นไป ยิ่งคะแนนเกิน 60 มากยิ่งได้น้ำหนักมาก ส่วนที่ไม่มีตัวเข้าเกณฑ์จะไปพันธบัตรและเงินสด",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (style == DemoStyle.CUSTOM) {
+                Text("พอร์ตจากหุ้น/ETF ที่คุณเลือกในหน้าสแกน (หมวด \"หุ้นและ ETF ที่เลือกเอง\") · ระบบจัดน้ำหนักตามคะแนน: ETF 60+ ไม่เกิน 30% ต่อกอง · หุ้นรายตัว 70+ พื้นฐาน 50+ ไม่เกิน 10/7.5/5% · ที่เหลือพันธบัตรและเงินสด · เพิ่มหรือลบรายการแล้วต้องกดเริ่มเดโมใหม่",
                     style = MaterialTheme.typography.bodySmall)
             }
             if (style == DemoStyle.DIV_ETF) {

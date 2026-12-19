@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -363,6 +365,32 @@ object YF {
         return JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
             ?: throw ApiException("yahoo: no chart")
     }
+
+    class SearchHit(val sym: String, val name: String, val isEtf: Boolean, val exchange: String)
+
+    /** Yahoo symbol search, limited to stocks and ETFs on US exchanges or the Thai SET. */
+    fun search(q: String): List<SearchHit> {
+        val url = "https://query1.finance.yahoo.com/v1/finance/search?q=" + URLEncoder.encode(q.trim(), "UTF-8") +
+            "&quotesCount=10&newsCount=0&listsCount=0"
+        val (code, body) = fetch(url)
+        if (code !in 200..299) throw ApiException("yahoo: search $code")
+        val arr = JSONObject(body).optJSONArray("quotes") ?: return emptyList()
+        val out = ArrayList<SearchHit>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sym = o.optString("symbol")
+            val type = o.optString("quoteType")
+            if (sym.isBlank() || (type != "ETF" && type != "EQUITY")) continue
+            if (sym.contains('.') && !sym.endsWith(".BK")) continue
+            if (sym.contains('=') || sym.contains('^')) continue
+            val name = o.optString("longname").ifBlank { o.optString("shortname") }.ifBlank { sym }
+            out.add(SearchHit(sym, name, type == "ETF", o.optString("exchDisp")))
+        }
+        return out
+    }
+
+    /** Currency of a symbol, from its chart metadata (demo trade only converts USD and THB). */
+    fun currency(sym: String): String = chart(sym, "5d", "1d").optJSONObject("meta")?.optString("currency").orEmpty()
 
     /** Cash dividends per share as (epoch seconds, amount), oldest first (6 years). */
     fun dividends(sym: String): List<Pair<Long, Double>> {
@@ -845,7 +873,67 @@ object FundScanner {
      * Downloads the cloud data first (seconds). Only when it is missing or older than 36 hours
      * does the phone scan Yahoo Finance itself (several minutes).
      */
-    suspend fun scan(c: Context, progress: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
+    suspend fun scan(c: Context, progress: (String) -> Unit = {}): String? {
+        val err = scanBase(c, progress)
+        if (CustomStore.load(c).isNotEmpty()) {
+            try { refreshCustom(c, progress) } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+        }
+        return err
+    }
+
+    private suspend fun customRow(p: CustomPick, secRef: Double?): EtfRow {
+        val row = if (p.isEtf) {
+            etf(SectorEtf(p.sym, "ETF", p.name, parent = CUSTOM_PARENT)).copy(parent = CUSTOM_PARENT, sector = p.name)
+        } else {
+            val st = stock(p.sym, p.name, 0.0)
+            EtfRow(
+                p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, null, null, null,
+                emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else null,
+                de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW
+            )
+        }
+        return row.copy(peRef = secRef).let { it.copy(score = it.scoreFor(false)) }
+    }
+
+    private fun secRefOf(rows: List<EtfRow>): Double? =
+        FundScore.median(rows.filter { !it.other && !it.intl && it.parent.isEmpty() }.mapNotNull { it.pe })
+
+    /** Fetches every user-picked fund/stock and stores it with the rest of the scan (rows with parent CUSTOM). */
+    suspend fun refreshCustom(c: Context, progress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+        val base = FundStore.load(c) ?: return@withContext
+        val kept = base.rows.filter { it.parent != CUSTOM_PARENT }
+        val ref = secRefOf(kept)
+        val out = ArrayList<EtfRow>()
+        val picks = CustomStore.load(c)
+        for ((i, p) in picks.withIndex()) {
+            progress("กำลังดึง ${p.sym} ที่เลือกเอง (${i + 1}/${picks.size})")
+            out.add(try { customRow(p, ref) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
+            })
+        }
+        FundStore.save(c, FundScan(kept + out, base.at))
+    }
+
+    /** Adds one pick: stores it and fetches just that row. Returns an error message or null. */
+    suspend fun addCustom(c: Context, p: CustomPick): String? = withContext(Dispatchers.IO) {
+        val cur = try { YF.currency(p.sym) } catch (e: CancellationException) { throw e } catch (e: Exception) { return@withContext "ตรวจสอบสกุลเงินของ ${p.sym} ไม่ได้ ลองใหม่อีกครั้ง" }
+        if (cur != "USD" && cur != "THB") return@withContext "${p.sym} ราคาเป็นสกุล ${cur.ifBlank { "ไม่ทราบ" }} เดโมรองรับแค่ USD และบาท"
+        if (!CustomStore.add(c, p)) return@withContext if (CustomStore.load(c).size >= CUSTOM_MAX) "เลือกได้สูงสุด $CUSTOM_MAX ตัว" else "${p.sym} อยู่ในรายการแล้ว"
+        val base = FundStore.load(c) ?: return@withContext null
+        val row = try { customRow(p, secRefOf(base.rows.filter { it.parent != CUSTOM_PARENT })) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
+        }
+        FundStore.save(c, FundScan(base.rows.filter { it.sym != p.sym || it.parent != CUSTOM_PARENT } + row, base.at))
+        null
+    }
+
+    fun removeCustom(c: Context, sym: String) {
+        CustomStore.remove(c, sym)
+        val base = FundStore.load(c) ?: return
+        FundStore.save(c, FundScan(base.rows.filterNot { it.sym == sym && it.parent == CUSTOM_PARENT }, base.at))
+    }
+
+    private suspend fun scanBase(c: Context, progress: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
         if (running) return@withContext "กำลังดึงข้อมูลอยู่แล้ว"
         progress("กำลังโหลดข้อมูลล่าสุด…")
         val remote = cloud()
@@ -988,7 +1076,7 @@ fun FundsRoot(ctx: Context) {
         BackHandler { country = null }
         CountryList(parentRow, all.filter { it.parent == parentRow.sym }, weekly, { country = null }) { open = it }
     } else {
-        FundList(ctx, scan, busy, status, weekly, setWeekly, run) { sym ->
+        FundList(ctx, scan, busy, status, weekly, setWeekly, run, { scan = FundStore.load(ctx) }) { sym ->
             if (all.firstOrNull { it.sym == sym }?.intl == true) country = sym else open = sym
         }
     }
@@ -1019,8 +1107,11 @@ private fun SectionHead(title: String, hint: String) {
 @Composable
 private fun FundList(
     ctx: Context, scan: FundScan?, busy: Boolean, status: String?, weekly: Boolean, onWeekly: (Boolean) -> Unit,
-    onRefresh: () -> Unit, onOpen: (String) -> Unit
+    onRefresh: () -> Unit, onCustomChanged: () -> Unit, onOpen: (String) -> Unit
 ) {
+    var showAdd by remember { mutableStateOf(false) }
+    val customRows = scan?.rows?.filter { it.parent == CUSTOM_PARENT } ?: emptyList()
+    if (showAdd) AddCustomDialog(ctx, onClose = { showAdd = false }, onAdded = onCustomChanged)
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val divRows = scan?.rows?.filter { it.parent == DIV_PARENT && it.sym !in DIV_HIDDEN }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val others = scan?.rows?.filter { it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
@@ -1154,16 +1245,91 @@ private fun FundList(
             }
         }
         item {
+            SectionHead("หุ้นและ ETF ที่เลือกเอง", "ใช้คะแนนสูตรเดียวกัน · แตะเพื่อดูไส้ใน")
+            TextButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
+            if (customRows.isEmpty()) Text("ยังไม่มีรายการ กด + แล้วพิมพ์ชื่อหรือสัญลักษณ์ เช่น IHAK, VOO, AAPL", fontSize = 12.sp, color = F_MUTED)
+        }
+        items(customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 }, key = { "c_" + it.sym }) { r ->
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+                    .clickable { onOpen(r.sym) }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
+                    Text(
+                        emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · P/E " + fNum(r.pe) +
+                            " · พื้นฐาน " + fScore(r.fund),
+                        fontSize = 12.sp, color = F_MUTED
+                    )
+                    if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                }
+                ScoreChip(r.scoreFor(weekly))
+                TextButton(onClick = { FundScanner.removeCustom(ctx, r.sym); onCustomChanged() }) { Text("✕", color = F_MUTED) }
+            }
+        }
+        item {
             Text(
                 "คะแนนรวม 0–100 = P/E เทียบค่ากลางของกลุ่ม 35% + พื้นฐานงบการเงิน (หนี้ต่อทุน อัตรากำไรสุทธิ การเติบโตของกำไร ROE) 35% + ระยะห่างจากเส้น EMA 200 วัน 30% " +
                     "P/E และพื้นฐานของกองคือค่าเฉลี่ยถ่วงน้ำหนักหุ้นท็อป 10 ในกอง กองเทียบ P/E กับค่ากลางของ 11 อุตสาหกรรม หุ้นเทียบกับค่ากลางของหุ้นในกองเดียวกัน " +
                     "บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ 50% + ห่างจากจุดสูงสุด 20% + EMA200 30% · ทองคำ: ดอกเบี้ยแท้จริง 40% + ดัชนีดอลลาร์ 30% + EMA200 30% " +
                     "· พันธบัตร: yield 10 ปีเทียบค่าเฉลี่ย 5 ปี 50% + ดอกเบี้ยแท้จริง 20% + EMA200 30% (ดอกเบี้ยแท้จริงจาก FRED) " +
-                    "ปันผล & Income: P/E 25% + พื้นฐาน 25% + EMA200 25% + ปันผล (yield 12 เดือนจริง โตของปันผล 5 ปี จ่ายต่อเนื่อง) 25% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ (GLD) เพราะกองแบบ covered call มีค่า P/E/ราคาที่บิดเบือน · ราคาต่ำกว่าเส้น EMA200 มาก = ถูกเชิงเทคนิค ข้อมูลจาก Yahoo Finance (ฟรี ไม่เป็นทางการ อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
+                    "ปันผล & Income: P/E 25% + พื้นฐาน 25% + EMA200 25% + ปันผล (yield 12 เดือนจริง โตของปันผล 5 ปี จ่ายต่อเนื่อง) 25% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ (GLD) เพราะกองแบบ covered call มีค่า P/E/ราคาที่บิดเบือน · หุ้น/ETF ที่เลือกเอง: ใช้สูตรเดิม โดย P/E เทียบกับค่ากลางของ 11 อุตสาหกรรม · ราคาต่ำกว่าเส้น EMA200 มาก = ถูกเชิงเทคนิค ข้อมูลจาก Yahoo Finance (ฟรี ไม่เป็นทางการ อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
         }
     }
+}
+
+@Composable
+private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<YF.SearchHit>>(emptyList()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(query) {
+        if (query.trim().length < 2) { hits = emptyList(); return@LaunchedEffect }
+        delay(450)
+        message = "กำลังค้นหา…"
+        try {
+            hits = withContext(Dispatchers.IO) { YF.search(query) }
+            message = if (hits.isEmpty()) "ไม่พบ (รองรับเฉพาะหุ้น/ETF ในตลาดสหรัฐฯ และ SET)" else null
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            message = "ค้นหาไม่สำเร็จ ลองใหม่อีกครั้ง"
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        confirmButton = { TextButton(onClick = onClose, enabled = !busy) { Text("ปิด") } },
+        title = { Text("เพิ่มหุ้น/ETF") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true, enabled = !busy,
+                    label = { Text("ชื่อหรือสัญลักษณ์ เช่น IHAK") }
+                )
+                if (message != null) Text(message.orEmpty(), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 6.dp))
+                for (h in hits.take(8)) {
+                    Column(
+                        Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                            busy = true
+                            message = "กำลังดึงข้อมูล ${h.sym}…"
+                            scope.launch {
+                                val err = FundScanner.addCustom(ctx, CustomPick(h.sym, h.name, h.isEtf))
+                                busy = false
+                                if (err == null) { onAdded(); onClose() } else message = err
+                            }
+                        }.padding(vertical = 8.dp)
+                    ) {
+                        Text(h.sym + " · " + (if (h.isEtf) "ETF" else "หุ้น") + (if (h.exchange.isNotBlank()) " · " + h.exchange else ""), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = F_INK)
+                        Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -1194,6 +1360,8 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(
                 when {
+                    r.parent == CUSTOM_PARENT -> "เลือกเอง · " + r.alt
+                    r.parent == DIV_PARENT -> r.sector + " · " + r.alt
                     r.parent.isNotEmpty() -> "ประเทศ" + r.sector + " · " + r.alt
                     r.other || r.intl -> r.sector + " · ทางเลือก " + r.alt
                     else -> "กลุ่ม" + r.sector + " · ทางเลือก " + r.alt
