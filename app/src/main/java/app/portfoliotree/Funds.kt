@@ -198,6 +198,10 @@ object FundStore {
     fun weekly(c: Context): Boolean = prefs(c).getBoolean("weekly", true)
     fun setWeekly(c: Context, v: Boolean) { prefs(c).edit().putBoolean("weekly", v).apply() }
 
+    /** Scanner sections the user folded away (keys like "top3", "rank", "other", "div", "custom"). */
+    fun folds(c: Context): Set<String> = prefs(c).getStringSet("folds", emptySet())?.toSet() ?: emptySet()
+    fun setFolds(c: Context, v: Set<String>) { prefs(c).edit().putStringSet("folds", v).apply() }
+
     fun saveRaw(c: Context, raw: String) { prefs(c).edit().putString("scan", raw).apply() }
 
     fun parse(raw: String): FundScan? = try {
@@ -1096,6 +1100,15 @@ private fun ScoreChip(score: Double?) {
     )
 }
 
+/** Section title that folds and unfolds its list when tapped. */
+@Composable
+private fun FoldHead(title: String, hint: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(top = 14.dp, bottom = 8.dp)) {
+        Text((if (open) "▾ " else "▸ ") + title + (if (open) "" else " ($count)"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+        Text(hint, fontSize = 12.sp, color = F_MUTED)
+    }
+}
+
 @Composable
 private fun SectionHead(title: String, hint: String) {
     Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
@@ -1110,6 +1123,12 @@ private fun FundList(
     onRefresh: () -> Unit, onCustomChanged: () -> Unit, onOpen: (String) -> Unit
 ) {
     var showAdd by remember { mutableStateOf(false) }
+    var folded by remember { mutableStateOf(FundStore.folds(ctx)) }
+    fun isOpen(k: String) = k !in folded
+    fun toggle(k: String) {
+        folded = if (k in folded) folded - k else folded + k
+        FundStore.setFolds(ctx, folded)
+    }
     val customRows = scan?.rows?.filter { it.parent == CUSTOM_PARENT } ?: emptyList()
     if (showAdd) AddCustomDialog(ctx, onClose = { showAdd = false }, onAdded = onCustomChanged)
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
@@ -1156,8 +1175,8 @@ private fun FundList(
         }
         if (rows.isNotEmpty()) {
             item {
-                SectionHead("คะแนนรวมสูงสุด · ท็อป 3", "แตะเพื่อดูหุ้นในกอง")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FoldHead("คะแนนรวมสูงสุด · ท็อป 3", "แตะเพื่อดูหุ้นในกอง", minOf(3, rows.size), isOpen("top3")) { toggle("top3") }
+                if (isOpen("top3")) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rows.take(3).forEachIndexed { i, r ->
                         Column(
                             Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(F_CARD)
@@ -1175,9 +1194,9 @@ private fun FundList(
                         }
                     }
                 }
-                SectionHead("อันดับทุกอุตสาหกรรม", "คะแนนรวม มาก → น้อย")
+                FoldHead("อันดับทุกอุตสาหกรรม", "คะแนนรวม มาก → น้อย", rows.size, isOpen("rank")) { toggle("rank") }
             }
-            items(rows, key = { it.sym }) { r ->
+            items(if (isOpen("rank")) rows else emptyList(), key = { it.sym }) { r ->
                 val rank = rows.indexOf(r) + 1
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
@@ -1200,8 +1219,8 @@ private fun FundList(
             }
         }
         if (others.isNotEmpty()) {
-            item { SectionHead("บิตคอยน์ ทองคำ พันธบัตร", "ดอกเบี้ย ดอลลาร์ เส้น 200 สัปดาห์ + EMA200") }
-            items(others, key = { it.sym }) { r ->
+            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", "ดอกเบี้ย ดอลลาร์ เส้น 200 สัปดาห์ + EMA200", others.size, isOpen("other")) { toggle("other") } }
+            items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
                 val rank = others.indexOf(r) + 1
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
@@ -1220,8 +1239,8 @@ private fun FundList(
             }
         }
         if (divRows.isNotEmpty()) {
-            item { SectionHead("ปันผล & Income", "P/E · พื้นฐาน · EMA200 · ปันผล อย่างละ 25%") }
-            items(divRows, key = { it.sym }) { r ->
+            item { FoldHead("ปันผล & Income", "P/E · พื้นฐาน · EMA200 · ปันผล อย่างละ 25%", divRows.size, isOpen("div")) { toggle("div") } }
+            items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
                 val rank = divRows.indexOf(r) + 1
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
@@ -1245,11 +1264,11 @@ private fun FundList(
             }
         }
         item {
-            SectionHead("หุ้นและ ETF ที่เลือกเอง", "ใช้คะแนนสูตรเดียวกัน · แตะเพื่อดูไส้ใน")
+            FoldHead("หุ้นและ ETF ที่เลือกเอง", "ใช้คะแนนสูตรเดียวกัน · แตะเพื่อดูไส้ใน", customRows.size, isOpen("custom")) { toggle("custom") }
             TextButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
-            if (customRows.isEmpty()) Text("ยังไม่มีรายการ กด + แล้วพิมพ์ชื่อหรือสัญลักษณ์ เช่น IHAK, VOO, AAPL", fontSize = 12.sp, color = F_MUTED)
+            if (customRows.isEmpty() && isOpen("custom")) Text("ยังไม่มีรายการ กด + แล้วพิมพ์ชื่อหรือสัญลักษณ์ เช่น IHAK, VOO, AAPL", fontSize = 12.sp, color = F_MUTED)
         }
-        items(customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 }, key = { "c_" + it.sym }) { r ->
+        items(if (isOpen("custom")) customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } else emptyList(), key = { "c_" + it.sym }) { r ->
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
                     .clickable { onOpen(r.sym) }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
