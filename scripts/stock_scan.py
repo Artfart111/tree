@@ -163,7 +163,7 @@ def classify(rows):
     pr = {k: percentiles([r.get(k) for r in pool]) for k in ("revG", "growth", "pe", "pb", "yld")}
     for n, r in enumerate(pool):
         # P/E and P/B only count when positive (negative = losses, no value signal)
-        g = mean([pr["revG"][n], pr["growth"][n], pr["pe"][n] if (r.get("pe") or 0) > 0 else None])
+        g = mean([pr["revG"][n], pr["growth"][n]])
         v = mean([
             None if pr["pe"][n] is None or (r.get("pe") or 0) <= 0 else 1 - pr["pe"][n],
             None if pr["pb"][n] is None or (r.get("pb") or 0) <= 0 else 1 - pr["pb"][n],
@@ -177,7 +177,7 @@ def classify(rows):
         elif g is None:
             r["group"] = "Value"
         else:
-            r["group"] = "Growth" if g >= v else "Value"
+            r["group"] = "Growth" if g > v else "Value"
     for r in rows:
         if r["sector"] in DEFENSIVE_SECTORS:
             r["group"] = "Defensive"
@@ -235,7 +235,7 @@ def main():
         de = None if de is None or r["sector"] == "Financials" else de / 100
         target = num(i.get("targetMeanPrice"))
         yld = num(i.get("dividendYield"))
-        if yld is not None and yld > 1:  # some Yahoo responses give percent instead of a fraction
+        if yld is not None:  # Yahoo now returns dividendYield in percent (0.73 = 0.73%)
             yld /= 100
         r.update({
             "price": price, "ema": e, "emaW": ew,
