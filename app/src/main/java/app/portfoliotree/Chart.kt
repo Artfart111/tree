@@ -1,21 +1,26 @@
 package app.portfoliotree
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -26,28 +31,38 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 
-class Candle(val t: Long, val o: Double, val h: Double, val l: Double, val c: Double)
+class Candle(val t: Long, val o: Double, val h: Double, val l: Double, val c: Double, val v: Double)
 
 class ChartData(
     val d: List<Candle>, val w: List<Candle>, val m: List<Candle>,
@@ -63,10 +78,12 @@ object ChartLoader {
         val h = q.getJSONArray("high")
         val l = q.getJSONArray("low")
         val c = q.getJSONArray("close")
+        val v = q.optJSONArray("volume")
         val out = ArrayList<Candle>()
         for (i in 0 until ts.length()) {
             if (o.isNull(i) || h.isNull(i) || l.isNull(i) || c.isNull(i)) continue
-            out.add(Candle(ts.getLong(i), o.getDouble(i), h.getDouble(i), l.getDouble(i), c.getDouble(i)))
+            val vol = if (v == null || v.isNull(i)) 0.0 else v.optDouble(i, 0.0)
+            out.add(Candle(ts.getLong(i), o.getDouble(i), h.getDouble(i), l.getDouble(i), c.getDouble(i), vol))
         }
         return out
     }
@@ -125,19 +142,34 @@ fun ChartBtn(sym: String, title: String) {
     )
 }
 
-private val C_UP = Color(0xFF16A34A)
-private val C_DOWN = Color(0xFFDC2626)
-private val C_WEEK = Color(0xFF2563EB)
-private val C_DAY = Color(0xFFEA580C)
-private val C_GRID = Color(0xFFE5E7EB)
+private val C_UP = Color(0xFF26A69A)
+private val C_DOWN = Color(0xFFEF5350)
+private val C_WEEK = Color(0xFF2962FF)
+private val C_DAY = Color(0xFFFF9800)
+private val C_GRID = Color(0xFFF0F3FA)
+private val C_TAG = Color(0xFF363A45)
+private val PAD_R = 60.dp
 
 private fun dateOf(t: Long): String =
     java.text.SimpleDateFormat("d MMM yyyy", Locale.US).format(java.util.Date(t * 1000))
 
-private fun monthOf(t: Long): String =
-    java.text.SimpleDateFormat("MMM yy", Locale.US).format(java.util.Date(t * 1000))
+private fun axisLabel(t: Long, spanDays: Double): String {
+    val f = when {
+        spanDays < 150 -> "d MMM"
+        spanDays < 900 -> "MMM yy"
+        else -> "yyyy"
+    }
+    return java.text.SimpleDateFormat(f, Locale.US).format(java.util.Date(t * 1000))
+}
 
 private fun px(x: Double): String = String.format(Locale.US, if (x >= 1000) "%,.0f" else "%.2f", x)
+
+private fun vol(x: Double): String = when {
+    x >= 1e9 -> String.format(Locale.US, "%.2fB", x / 1e9)
+    x >= 1e6 -> String.format(Locale.US, "%.2fM", x / 1e6)
+    x >= 1e3 -> String.format(Locale.US, "%.1fK", x / 1e3)
+    else -> String.format(Locale.US, "%.0f", x)
+}
 
 /** EMA value of another timeframe at time t (latest value at or before t, forward-filled). */
 private fun emaAt(cs: List<Candle>, ema: List<Double?>, t: Long): Double? {
@@ -204,7 +236,11 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         val presetCount = minOf(PRESETS[tf][rangeIdx], maxOf(total, 1)).toFloat()
         var count by remember(tf, rangeIdx, total) { mutableStateOf(presetCount) }
         var right by remember(tf, rangeIdx, total) { mutableStateOf(total + presetCount * 0.03f) }
-        var sel by remember(sym, tf) { mutableStateOf<Int?>(null) }
+        var cross by remember(sym, tf) { mutableStateOf<Offset?>(null) }
+        var cw by remember { mutableStateOf(0f) }
+        val scope = rememberCoroutineScope()
+        val flingJob = remember { arrayOfNulls<Job>(1) }
+        val padRpx = with(LocalDensity.current) { PAD_R.toPx() }
 
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("TF", fontSize = 12.sp, color = Color(0xFF4B5563), modifier = Modifier.width(34.dp))
@@ -219,12 +255,18 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             return@Column
         }
 
-        val idx = (sel ?: (total - 1)).coerceIn(0, total - 1)
+        val pwNow = cw - padRpx
+        val idx = cross?.takeIf { pwNow > 0 }?.let {
+            kotlin.math.floor(right - (pwNow - it.x) / (pwNow / count)).toInt().coerceIn(0, total - 1)
+        } ?: (total - 1)
         val cur = cs[idx]
+        val prevClose = if (idx > 0) cs[idx - 1].c else cur.o
+        val chg = (cur.c / prevClose - 1) * 100
         Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
             Text(
-                dateOf(cur.t) + "  เปิด " + px(cur.o) + " · สูง " + px(cur.h) + " · ต่ำ " + px(cur.l) + " · ปิด " + px(cur.c),
-                fontSize = 12.sp, color = Color(0xFF111827)
+                dateOf(cur.t) + "  O " + px(cur.o) + "  H " + px(cur.h) + "  L " + px(cur.l) + "  C " + px(cur.c) +
+                    "  " + String.format(Locale.US, "%+.2f%%", chg) + (if (cur.v > 0) "  Vol " + vol(cur.v) else ""),
+                fontSize = 12.sp, color = if (cur.c >= prevClose) C_UP else C_DOWN, fontWeight = FontWeight.SemiBold
             )
             Row {
                 Text("EMA200 สัปดาห์ " + (weekLine[idx]?.let { px(it) } ?: "–"), fontSize = 12.sp, color = C_WEEK, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -232,93 +274,196 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             }
         }
 
-        Canvas(
-            Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(Color.White)
-                .pointerInput(tf, rangeIdx, total) {
-                    detectTapGestures(
-                        onTap = { o ->
-                            val pw = size.width - 56.dp.toPx()
-                            sel = (right - count + (o.x / pw) * count).toInt().coerceIn(0, total - 1)
-                        },
-                        onDoubleTap = { count = presetCount; right = total + presetCount * 0.03f; sel = null }
-                    )
-                }
-                .pointerInput(tf, rangeIdx, total) {
-                    detectTransformGestures { centroid, pan, zoom, _ ->
-                        val pw = size.width - 56.dp.toPx()
-                        val cx = centroid.x.coerceIn(0f, pw)
-                        val oldCount = count
-                        val newCount = (oldCount / zoom).coerceIn(8f, maxOf(total.toFloat(), 8f) * 1.15f)
-                        val idxAtC = right - oldCount * (pw - cx) / pw
-                        val r = idxAtC + newCount * (pw - cx) / pw - pan.x * newCount / pw
-                        count = newCount
-                        right = r.coerceIn(minOf(newCount, total.toFloat()) * 0.3f, total + newCount * 0.15f)
-                    }
-                }
-        ) {
-            val padR = 56.dp.toPx()
-            val padV = 10.dp.toPx()
-            val padB = 20.dp.toPx()
-            val w = size.width - padR
-            val h = size.height - padV - padB
-            val step = w / count
-            fun x(i: Int) = w - (right - i - 0.5f) * step
-            val first = kotlin.math.floor(right - count).toInt().coerceAtLeast(0)
-            val last = (kotlin.math.ceil(right).toInt() - 1).coerceAtMost(total - 1)
-            if (first > last) return@Canvas
-            var lo = Double.MAX_VALUE
-            var hi = -Double.MAX_VALUE
-            for (i in first..last) {
-                lo = minOf(lo, cs[i].l); hi = maxOf(hi, cs[i].h)
-                weekLine[i]?.let { lo = minOf(lo, it); hi = maxOf(hi, it) }
-                dayLine[i]?.let { lo = minOf(lo, it); hi = maxOf(hi, it) }
-            }
-            val span = (hi - lo).takeIf { it > 0 } ?: 1.0
-            lo -= span * 0.05
-            hi += span * 0.05
-            fun y(v: Double) = (padV + (hi - v) / (hi - lo) * h).toFloat()
+        fun transform(pw: Float, cx0: Float, panX: Float, zoom: Float) {
+            val cx = cx0.coerceIn(0f, pw)
+            val oldCount = count
+            val newCount = (oldCount / zoom).coerceIn(8f, maxOf(total.toFloat(), 8f) * 1.15f)
+            val idxAtC = right - oldCount * (pw - cx) / pw
+            val r = idxAtC + newCount * (pw - cx) / pw - panX * newCount / pw
+            count = newCount
+            right = r.coerceIn(minOf(newCount, total.toFloat()) * 0.3f, total + newCount * 0.15f)
+        }
+        fun goLatest() { right = total + count * 0.03f }
 
-            val paint = android.graphics.Paint().apply { color = 0xFF4B5563.toInt(); textSize = 10.sp.toPx(); isAntiAlias = true }
-            for (g in 0..4) {
-                val v = lo + (hi - lo) * g / 4
-                drawLine(C_GRID, Offset(0f, y(v)), Offset(w, y(v)), 1f)
-                drawIntoCanvas { it.nativeCanvas.drawText(px(v), w + 4.dp.toPx(), y(v) + 4.dp.toPx(), paint) }
-            }
-            for (k in 0..3) {
-                val i = (right - count + count * k / 3f).toInt().coerceIn(0, total - 1)
-                val label = monthOf(cs[i].t)
-                val tw = paint.measureText(label)
-                val px0 = (w * k / 3f - tw / 2).coerceIn(2f, w - tw - 2f)
-                drawIntoCanvas { it.nativeCanvas.drawText(label, px0, size.height - 5.dp.toPx(), paint) }
-            }
-            clipRect(0f, 0f, w, size.height - padB) {
-                val bw = (step * 0.62f).coerceIn(1f, 40f)
-                for (i in first..last) {
-                    val c = cs[i]
-                    val col = if (c.c >= c.o) C_UP else C_DOWN
-                    val xi = x(i)
-                    drawLine(col, Offset(xi, y(c.h)), Offset(xi, y(c.l)), 1.2f)
-                    val top = y(maxOf(c.o, c.c))
-                    val bot = y(minOf(c.o, c.c))
-                    drawRect(col, Offset(xi - bw / 2, top), Size(bw, (bot - top).coerceAtLeast(1.2f)))
-                }
-                fun line(vals: List<Double?>, col: Color) {
-                    var prev: Offset? = null
-                    for (i in maxOf(first - 1, 0)..minOf(last + 1, total - 1)) {
-                        val v = vals[i]
-                        if (v == null) { prev = null; continue }
-                        val p = Offset(x(i), y(v))
-                        prev?.let { drawLine(col, it, p, 3f) }
-                        prev = p
+        Box(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(Color.White)) {
+            Canvas(
+                Modifier.fillMaxSize().onSizeChanged { cw = it.width.toFloat() }
+                    .pointerInput(tf, rangeIdx, total) {
+                        awaitEachGesture {
+                            val pw = size.width - padRpx
+                            flingJob[0]?.cancel()
+                            val tracker = VelocityTracker()
+                            var zoomAcc = 1f
+                            var panAcc = Offset.Zero
+                            var pastSlop = false
+                            val slop = viewConfiguration.touchSlop
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            tracker.addPosition(down.uptimeMillis, down.position)
+                            do {
+                                val event = awaitPointerEvent()
+                                val canceled = event.changes.any { it.isConsumed }
+                                if (!canceled) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (!pastSlop) {
+                                        zoomAcc *= zoomChange
+                                        panAcc += panChange
+                                        val cSize = event.calculateCentroidSize(useCurrent = false)
+                                        if (abs(1 - zoomAcc) * cSize > slop || panAcc.getDistance() > slop) pastSlop = true
+                                    }
+                                    if (pastSlop) {
+                                        val centroid = event.calculateCentroid(useCurrent = false)
+                                        if (zoomChange != 1f || panChange != Offset.Zero) {
+                                            cross = null
+                                            transform(pw, centroid.x, panChange.x, zoomChange)
+                                        }
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        event.changes.firstOrNull()?.let { tracker.addPosition(it.uptimeMillis, it.position) }
+                                    }
+                                }
+                            } while (!canceled && event.changes.any { it.pressed })
+                            if (pastSlop) {
+                                val vx = tracker.calculateVelocity().x
+                                if (abs(vx) > 300f) {
+                                    flingJob[0] = scope.launch {
+                                        var last = 0f
+                                        Animatable(0f).animateDecay(vx, exponentialDecay()) {
+                                            transform(pw, pw / 2, value - last, 1f)
+                                            last = value
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
+                    .pointerInput(tf, rangeIdx, total) {
+                        detectTapGestures(
+                            onTap = { o -> cross = if (cross == null) o else null },
+                            onDoubleTap = { count = presetCount; right = total + presetCount * 0.03f; cross = null }
+                        )
+                    }
+                    .pointerInput(tf, rangeIdx, total) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { o -> cross = o },
+                            onDrag = { ch, _ -> cross = ch.position }
+                        )
+                    }
+            ) {
+                val padT = 8.dp.toPx()
+                val padB = 20.dp.toPx()
+                val w = size.width - padRpx
+                val hAll = size.height - padT - padB
+                val priceH = hAll * 0.80f
+                val volTop = padT + hAll * 0.86f
+                val volH = hAll * 0.14f
+                val step = w / count
+                fun x(i: Int) = w - (right - i - 0.5f) * step
+                val first = kotlin.math.floor(right - count).toInt().coerceAtLeast(0)
+                val last = (kotlin.math.ceil(right).toInt() - 1).coerceAtMost(total - 1)
+                if (first > last) return@Canvas
+                var lo = Double.MAX_VALUE
+                var hi = -Double.MAX_VALUE
+                var vmax = 0.0
+                for (i in first..last) {
+                    lo = minOf(lo, cs[i].l); hi = maxOf(hi, cs[i].h); vmax = maxOf(vmax, cs[i].v)
+                    weekLine[i]?.let { lo = minOf(lo, it); hi = maxOf(hi, it) }
+                    dayLine[i]?.let { lo = minOf(lo, it); hi = maxOf(hi, it) }
                 }
-                line(weekLine, C_WEEK)
-                line(dayLine, C_DAY)
-                if (sel != null) drawLine(Color(0xFF9CA3AF), Offset(x(idx), 0f), Offset(x(idx), size.height), 1.5f)
+                val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+                lo -= span * 0.05
+                hi += span * 0.05
+                fun y(v: Double) = (padT + (hi - v) / (hi - lo) * priceH).toFloat()
+
+                val labelPaint = android.graphics.Paint().apply { color = 0xFF787B86.toInt(); textSize = 10.sp.toPx(); isAntiAlias = true }
+                val tagPaint = android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt(); textSize = 9.5f.sp.toPx(); isAntiAlias = true; isFakeBoldText = true }
+                fun tag(text: String, cy: Float, bg: Color) {
+                    val th = 16.dp.toPx()
+                    val top = (cy - th / 2).coerceIn(0f, size.height - padB - th)
+                    drawRoundRect(bg, Offset(w + 2.dp.toPx(), top), Size(padRpx - 4.dp.toPx(), th), CornerRadius(3.dp.toPx()))
+                    drawIntoCanvas { it.nativeCanvas.drawText(text, w + 5.dp.toPx(), top + th / 2 + 3.5.dp.toPx(), tagPaint) }
+                }
+
+                for (g in 0..4) {
+                    val v = lo + (hi - lo) * g / 4
+                    drawLine(C_GRID, Offset(0f, y(v)), Offset(w, y(v)), 1.5f)
+                    drawIntoCanvas { it.nativeCanvas.drawText(px(v), w + 6.dp.toPx(), y(v) + 4.dp.toPx(), labelPaint) }
+                }
+                val spanDays = (cs[last].t - cs[first].t) / 86400.0
+                for (k in 0..3) {
+                    val i = (right - count + count * k / 3f).toInt().coerceIn(0, total - 1)
+                    val label = axisLabel(cs[i].t, spanDays)
+                    val tw = labelPaint.measureText(label)
+                    val lx = (w * k / 3f - tw / 2).coerceIn(2f, w - tw - 2f)
+                    drawIntoCanvas { it.nativeCanvas.drawText(label, lx, size.height - 5.dp.toPx(), labelPaint) }
+                }
+
+                clipRect(0f, 0f, w, size.height - padB) {
+                    val bw = (step * 0.7f).coerceIn(1f, 40f)
+                    for (i in first..last) {
+                        val c = cs[i]
+                        val col = if (c.c >= c.o) C_UP else C_DOWN
+                        val xi = x(i)
+                        if (vmax > 0 && c.v > 0) {
+                            val vh = (c.v / vmax * volH).toFloat()
+                            drawRect(col.copy(alpha = 0.35f), Offset(xi - bw / 2, volTop + volH - vh), Size(bw, vh))
+                        }
+                        drawLine(col, Offset(xi, y(c.h)), Offset(xi, y(c.l)), 1.2f)
+                        val top = y(maxOf(c.o, c.c))
+                        val bot = y(minOf(c.o, c.c))
+                        drawRect(col, Offset(xi - bw / 2, top), Size(bw, (bot - top).coerceAtLeast(1.2f)))
+                    }
+                    fun line(vals: List<Double?>, col: Color) {
+                        var prev: Offset? = null
+                        for (i in maxOf(first - 1, 0)..minOf(last + 1, total - 1)) {
+                            val v = vals[i]
+                            if (v == null) { prev = null; continue }
+                            val p = Offset(x(i), y(v))
+                            prev?.let { drawLine(col, it, p, 3f) }
+                            prev = p
+                        }
+                    }
+                    line(weekLine, C_WEEK)
+                    line(dayLine, C_DAY)
+                    // last price: dashed line across the plot
+                    val lastC = cs[total - 1]
+                    val lastCol = if (lastC.c >= (if (total > 1) cs[total - 2].c else lastC.o)) C_UP else C_DOWN
+                    val ly = y(lastC.c).coerceIn(padT, padT + priceH)
+                    drawLine(lastCol, Offset(0f, ly), Offset(w, ly), 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
+                }
+                // tags on the price axis: EMA lines at the right edge of the view, then the last price
+                weekLine[last]?.let { tag("W " + px(it), y(it), C_WEEK) }
+                dayLine[last]?.let { tag("D " + px(it), y(it), C_DAY) }
+                val lastC = cs[total - 1]
+                val lastCol = if (lastC.c >= (if (total > 1) cs[total - 2].c else lastC.o)) C_UP else C_DOWN
+                tag(px(lastC.c), y(lastC.c).coerceIn(padT, padT + priceH), lastCol)
+
+                cross?.let { cp ->
+                    val ci = kotlin.math.floor(right - (w - cp.x) / step).toInt().coerceIn(0, total - 1)
+                    val cxp = x(ci).coerceIn(0f, w)
+                    val cyp = cp.y.coerceIn(padT, padT + hAll)
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    drawLine(Color(0xFF787B86), Offset(cxp, 0f), Offset(cxp, size.height - padB), 1.5f, pathEffect = dash)
+                    drawLine(Color(0xFF787B86), Offset(0f, cyp), Offset(w, cyp), 1.5f, pathEffect = dash)
+                    val price = hi - (cyp - padT) / priceH * (hi - lo)
+                    tag(px(price), cyp, C_TAG)
+                    val dl = dateOf(cs[ci].t)
+                    val tw = tagPaint.measureText(dl) + 10.dp.toPx()
+                    val dx = (cxp - tw / 2).coerceIn(0f, w - tw)
+                    drawRoundRect(C_TAG, Offset(dx, size.height - padB + 2.dp.toPx()), Size(tw, 16.dp.toPx()), CornerRadius(3.dp.toPx()))
+                    drawIntoCanvas { it.nativeCanvas.drawText(dl, dx + 5.dp.toPx(), size.height - 6.dp.toPx(), tagPaint) }
+                }
+            }
+            if (right < total - 1f) {
+                Text(
+                    "»", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF363A45),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = PAD_R + 8.dp, bottom = 28.dp)
+                        .clip(RoundedCornerShape(50)).background(Color(0xFFF0F3FA)).clickable { goLatest() }
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                )
             }
         }
         Text(
-            "ลากนิ้วเดียว = เลื่อนกราฟ · สองนิ้วถ่าง/หุบ = ซูม · แตะ = ดูราคาแท่งนั้น · แตะสองครั้ง = รีเซ็ตซูม · เส้นน้ำเงิน = EMA200 สัปดาห์ · เส้นส้ม = EMA200 วัน (เริ่มขึ้นเมื่อมีข้อมูลครบ 200 แท่ง) · ข้อมูลจาก Yahoo Finance",
+            "ลากเลื่อน (ปัดแล้วไหลต่อ) · ถ่าง/หุบสองนิ้วซูม · กดค้างแล้วลากเพื่อดูเส้นกากบาท · แตะสองครั้งรีเซ็ต · » กลับแท่งล่าสุด · น้ำเงิน W = EMA200 สัปดาห์ · ส้ม D = EMA200 วัน · ข้อมูลจาก Yahoo Finance",
             fontSize = 11.sp, color = Color(0xFF4B5563), lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp)
         )
     }
