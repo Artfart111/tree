@@ -202,10 +202,6 @@ object FundStore {
     fun folds(c: Context): Set<String> = prefs(c).getStringSet("folds", emptySet())?.toSet() ?: emptySet()
     fun setFolds(c: Context, v: Set<String>) { prefs(c).edit().putStringSet("folds", v).apply() }
 
-    /** Which scanner tab was last open: 0 = funds, 1 = S&P 500 stocks. */
-    fun tab(c: Context): Int = prefs(c).getInt("tab", 0)
-    fun setTab(c: Context, v: Int) { prefs(c).edit().putInt("tab", v).apply() }
-
     fun saveRaw(c: Context, raw: String) { prefs(c).edit().putString("scan", raw).apply() }
 
     fun parse(raw: String): FundScan? = try {
@@ -1009,26 +1005,26 @@ class FundWorker(private val ctx: Context, params: WorkerParameters) : Coroutine
 
 // ---------------------------------------------------------------- screen
 
-internal val F_BG = Color(0xFFF4F5F7)
-internal val F_CARD = Color(0xFFFFFFFF)
-internal val F_NAVY = Color(0xFF13233F)
-internal val F_INK = Color(0xFF111827)
-internal val F_MUTED = Color(0xFF4B5563)
-internal val F_LINE = Color(0xFFE5E7EB)
-internal val F_BLUE_BG = Color(0xFFDBE7FF)
-internal val F_BLUE = Color(0xFF1E3A8A)
-internal val F_ORANGE_BG = Color(0xFFFFE7D3)
-internal val F_ORANGE = Color(0xFF8A3A06)
-internal val F_GRAY_BG = Color(0xFFECEEF1)
-internal val F_GRAY = Color(0xFF374151)
+private val F_BG = Color(0xFFF4F5F7)
+private val F_CARD = Color(0xFFFFFFFF)
+private val F_NAVY = Color(0xFF13233F)
+private val F_INK = Color(0xFF111827)
+private val F_MUTED = Color(0xFF4B5563)
+private val F_LINE = Color(0xFFE5E7EB)
+private val F_BLUE_BG = Color(0xFFDBE7FF)
+private val F_BLUE = Color(0xFF1E3A8A)
+private val F_ORANGE_BG = Color(0xFFFFE7D3)
+private val F_ORANGE = Color(0xFF8A3A06)
+private val F_GRAY_BG = Color(0xFFECEEF1)
+private val F_GRAY = Color(0xFF374151)
 
-internal fun fPct(x: Double?): String =
+private fun fPct(x: Double?): String =
     x?.let { (if (it >= 0) "+" else "−") + String.format(Locale.US, "%.1f%%", Math.abs(it * 100)) } ?: "–"
-internal fun fPlain(x: Double?): String = x?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "–"
-internal fun fNum(x: Double?): String = x?.let { String.format(Locale.US, "%.1f", it) } ?: "–"
-internal fun fUsd(x: Double?): String = x?.let { "$" + String.format(Locale.US, "%,.2f", it) } ?: "–"
-internal fun fScore(x: Double?): String = x?.let { String.format(Locale.US, "%.0f", it) } ?: "–"
-internal fun fTime(t: Long): String =
+private fun fPlain(x: Double?): String = x?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "–"
+private fun fNum(x: Double?): String = x?.let { String.format(Locale.US, "%.1f", it) } ?: "–"
+private fun fUsd(x: Double?): String = x?.let { "$" + String.format(Locale.US, "%,.2f", it) } ?: "–"
+private fun fScore(x: Double?): String = x?.let { String.format(Locale.US, "%.0f", it) } ?: "–"
+private fun fTime(t: Long): String =
     java.text.SimpleDateFormat("d MMM HH:mm", Locale("th", "TH")).format(java.util.Date(t))
 
 class FundsActivity : ComponentActivity() {
@@ -1047,34 +1043,12 @@ class FundsActivity : ComponentActivity() {
 
 @Composable
 fun FundsRoot(ctx: Context) {
-    var tab by remember { mutableStateOf(FundStore.tab(ctx)) }
-    var inDetail by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        if (!inDetail) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("กองทุน ETF", "หุ้น S&P 500").forEachIndexed { i, label ->
-                    Text(
-                        label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (tab == i) Color.White else F_INK,
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (tab == i) F_NAVY else F_CARD)
-                            .clickable { tab = i; FundStore.setTab(ctx, i) }.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
-        Box(Modifier.weight(1f)) {
-            if (tab == 0) FundsTab(ctx) { inDetail = it } else StocksTab(ctx) { inDetail = it }
-        }
-    }
-}
-
-@Composable
-private fun FundsTab(ctx: Context, onDetail: (Boolean) -> Unit) {
     var scan by remember { mutableStateOf(FundStore.load(ctx)) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<String?>(null) }
     var country by remember { mutableStateOf<String?>(null) }
+    var chart by remember { mutableStateOf<Pair<String, String>?>(null) }
     var weekly by remember { mutableStateOf(FundStore.weekly(ctx)) }
     val setWeekly: (Boolean) -> Unit = { weekly = it; FundStore.setWeekly(ctx, it) }
     val scope = rememberCoroutineScope()
@@ -1098,24 +1072,28 @@ private fun FundsTab(ctx: Context, onDetail: (Boolean) -> Unit) {
     val all = scan?.rows ?: emptyList()
     val picked = open?.let { sym -> all.firstOrNull { it.sym == sym } }
     val parentRow = country?.let { sym -> all.firstOrNull { it.sym == sym } }
-    LaunchedEffect(picked != null || parentRow != null) { onDetail(picked != null || parentRow != null) }
-    if (picked != null) {
-        val group = all.filter { it.other == picked.other && it.parent == picked.parent && (picked.parent.isEmpty() || it.alt == picked.alt) }
-            .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
-        BackHandler { open = null }
-        FundDetail(picked, group.indexOf(picked) + 1, group.size, weekly) { open = null }
-    } else if (parentRow != null) {
-        BackHandler { country = null }
-        CountryList(parentRow, all.filter { it.parent == parentRow.sym }, weekly, { country = null }) { open = it }
-    } else {
-        FundList(ctx, scan, busy, status, weekly, setWeekly, run, { scan = FundStore.load(ctx) }) { sym ->
-            if (all.firstOrNull { it.sym == sym }?.intl == true) country = sym else open = sym
+    val ch = chart
+    androidx.compose.runtime.CompositionLocalProvider(LocalChart provides { s, t -> chart = Pair(s, t) }) {
+        if (ch != null) {
+            ChartScreen(ch.first, ch.second) { chart = null }
+        } else if (picked != null) {
+            val group = all.filter { it.other == picked.other && it.parent == picked.parent && (picked.parent.isEmpty() || it.alt == picked.alt) }
+                .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
+            BackHandler { open = null }
+            FundDetail(picked, group.indexOf(picked) + 1, group.size, weekly) { open = null }
+        } else if (parentRow != null) {
+            BackHandler { country = null }
+            CountryList(parentRow, all.filter { it.parent == parentRow.sym }, weekly, { country = null }) { open = it }
+        } else {
+            FundList(ctx, scan, busy, status, weekly, setWeekly, run, { scan = FundStore.load(ctx) }) { sym ->
+                if (all.firstOrNull { it.sym == sym }?.intl == true) country = sym else open = sym
+            }
         }
     }
 }
 
 @Composable
-internal fun ScoreChip(score: Double?) {
+private fun ScoreChip(score: Double?) {
     val (bg, fg) = when {
         score == null -> Pair(F_GRAY_BG, F_GRAY)
         score >= 60 -> Pair(F_BLUE_BG, F_BLUE)
@@ -1130,7 +1108,7 @@ internal fun ScoreChip(score: Double?) {
 
 /** Section title that folds and unfolds its list when tapped. */
 @Composable
-internal fun FoldHead(title: String, hint: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+private fun FoldHead(title: String, hint: String, count: Int, open: Boolean, onToggle: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(top = 14.dp, bottom = 8.dp)) {
         Text((if (open) "▾ " else "▸ ") + title + (if (open) "" else " ($count)"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
         Text(hint, fontSize = 12.sp, color = F_MUTED)
@@ -1211,8 +1189,12 @@ private fun FundList(
                                 .clickable { onOpen(r.sym) }.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
-                                Text("${i + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
+                                    Text("${i + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                ChartBtn(r.sym, r.sector)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1243,6 +1225,7 @@ private fun FundList(
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
                     ScoreChip(r.scoreFor(weekly))
+                    ChartBtn(r.sym, r.sector)
                 }
             }
         }
@@ -1263,6 +1246,7 @@ private fun FundList(
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
                     ScoreChip(r.scoreFor(weekly))
+                    ChartBtn(r.sym, r.sector)
                 }
             }
         }
@@ -1288,6 +1272,7 @@ private fun FundList(
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
                     ScoreChip(r.scoreFor(weekly))
+                    ChartBtn(r.sym, r.sector)
                 }
             }
         }
@@ -1313,6 +1298,7 @@ private fun FundList(
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                 }
                 ScoreChip(r.scoreFor(weekly))
+                ChartBtn(r.sym, r.sector)
                 TextButton(onClick = { FundScanner.removeCustom(ctx, r.sym); onCustomChanged() }) { Text("✕", color = F_MUTED) }
             }
         }
@@ -1380,7 +1366,7 @@ private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Un
 }
 
 @Composable
-internal fun Metric(label: String, value: String, hint: String, modifier: Modifier) {
+private fun Metric(label: String, value: String, hint: String, modifier: Modifier) {
     Column(modifier.clip(RoundedCornerShape(14.dp)).background(F_CARD).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Text(label, fontSize = 12.sp, color = F_MUTED)
         Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
@@ -1389,7 +1375,7 @@ internal fun Metric(label: String, value: String, hint: String, modifier: Modifi
 }
 
 @Composable
-internal fun MetricRow(a: @Composable (Modifier) -> Unit, b: @Composable (Modifier) -> Unit) {
+private fun MetricRow(a: @Composable (Modifier) -> Unit, b: @Composable (Modifier) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         a(Modifier.weight(1f))
         b(Modifier.weight(1f))
@@ -1403,7 +1389,11 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
     val wUsed = r.weeklyUsed(weekly)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
-            TextButton(onBack) { Text("‹ กลับ") }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onBack) { Text("‹ กลับ") }
+                Spacer(Modifier.weight(1f))
+                ChartBtn(r.sym, r.sector)
+            }
             Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(
                 when {
@@ -1490,6 +1480,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     )
                 }
                 ScoreChip(h.scoreFor(weekly, holdRef))
+                ChartBtn(h.sym, h.name)
             }
         }
         item {
@@ -1538,6 +1529,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                 }
                 ScoreChip(r.scoreFor(weekly))
+                ChartBtn(r.sym, r.sector)
             }
         }
         }
