@@ -55,8 +55,8 @@ class ChartData(
 )
 
 object ChartLoader {
-    private fun candles(sym: String, range: String, interval: String): List<Candle> {
-        val res = YF.chart(sym, range, interval)
+    private fun candles(sym: String, interval: String): List<Candle> {
+        val res = YF.chartAll(sym, interval)
         val ts = res.optJSONArray("timestamp") ?: return emptyList()
         val q = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0)
         val o = q.getJSONArray("open")
@@ -94,9 +94,9 @@ object ChartLoader {
         for (n in names) {
             try {
                 val (d, w, m) = coroutineScope {
-                    val a = async { candles(n, "max", "1d") }
-                    val b = async { candles(n, "max", "1wk") }
-                    val c = async { candles(n, "max", "1mo") }
+                    val a = async { candles(n, "1d") }
+                    val b = async { candles(n, "1wk") }
+                    val c = async { candles(n, "1mo") }
                     Triple(a.await(), b.await(), c.await())
                 }
                 if (d.isEmpty() && w.isEmpty()) continue

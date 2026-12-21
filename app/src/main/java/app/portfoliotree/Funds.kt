@@ -370,6 +370,16 @@ object YF {
             ?: throw ApiException("yahoo: no chart")
     }
 
+    /** Whole history at the given interval. range=max makes Yahoo coarsen the candles, so ask by dates instead. */
+    fun chartAll(sym: String, interval: String): JSONObject {
+        val path = "/v8/finance/chart/" + URLEncoder.encode(sym, "UTF-8") +
+            "?period1=0&period2=${System.currentTimeMillis() / 1000 + 86400}&interval=$interval"
+        val (code, body) = fetch("https://query1.finance.yahoo.com$path")
+        if (code !in 200..299) throw ApiException("yahoo: chart $code")
+        return JSONObject(body).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+            ?: throw ApiException("yahoo: no chart")
+    }
+
     class SearchHit(val sym: String, val name: String, val isEtf: Boolean, val exchange: String)
 
     /** Yahoo symbol search, limited to stocks and ETFs on US exchanges or the Thai SET. */
