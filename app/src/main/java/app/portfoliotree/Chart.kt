@@ -59,6 +59,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
@@ -85,7 +88,30 @@ object ChartLoader {
             val vol = if (v == null || v.isNull(i)) 0.0 else v.optDouble(i, 0.0)
             out.add(Candle(ts.getLong(i), o.getDouble(i), h.getDouble(i), l.getDouble(i), c.getDouble(i), vol))
         }
-        return out
+        val zone = runCatching { ZoneId.of(res.optJSONObject("meta")?.optString("exchangeTimezoneName").orEmpty()) }
+            .getOrDefault(ZoneId.of("America/New_York"))
+        return mergeLive(out, interval, zone)
+    }
+
+    /**
+     * Yahoo appends the live quote as an extra row stamped with the last trade time, so the current
+     * day / week / month can show up twice. Fold that row into the candle it belongs to; otherwise
+     * the last candle holds one day only and its close is counted twice in the EMA.
+     */
+    fun mergeLive(cs: List<Candle>, interval: String, zone: ZoneId): List<Candle> {
+        if (cs.size < 2) return cs
+        val a = cs[cs.size - 2]
+        val b = cs[cs.size - 1]
+        val da = Instant.ofEpochSecond(a.t).atZone(zone).toLocalDate()
+        val db = Instant.ofEpochSecond(b.t).atZone(zone).toLocalDate()
+        val same = when (interval) {
+            "1wk" -> ChronoUnit.DAYS.between(da, db) < 7
+            "1mo" -> da.year == db.year && da.month == db.month
+            else -> da == db
+        }
+        if (!same) return cs
+        // the period candle normally includes the live day's volume already, so do not add it again
+        return cs.dropLast(2) + Candle(a.t, a.o, maxOf(a.h, b.h), minOf(a.l, b.l), b.c, maxOf(a.v, b.v))
     }
 
     /** 200-period EMA per candle (null until 200 candles exist), same seeding as the score's EMA200. */
@@ -188,6 +214,9 @@ private val RANGE_LABELS = listOf("1 ปี", "5 ปี", "Max")
 /** Candles shown for each timeframe (day, week, month) and range (1 year, 5 years, all). */
 private val PRESETS = listOf(listOf(252, 1260, Int.MAX_VALUE), listOf(52, 260, Int.MAX_VALUE), listOf(12, 60, Int.MAX_VALUE))
 
+/** Most candles kept on screen when the timeframe changes, so each timeframe shows its own candles. */
+private const val TF_BARS = 150f
+
 @Composable
 private fun ChartChip(label: String, on: Boolean, click: () -> Unit) {
     Text(
@@ -203,6 +232,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
     var error by remember(sym) { mutableStateOf<String?>(null) }
     var tryNo by remember(sym) { mutableStateOf(0) }
     var tf by remember { mutableStateOf(0) }
+    // selected range chip, or -1 after a timeframe change (the view then covers no preset range)
     var rangeIdx by remember { mutableStateOf(0) }
     BackHandler(onBack = onBack)
 
@@ -233,22 +263,47 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         val total = cs.size
         val weekLine = remember(d, tf) { if (tf == 1) d.wEma else cs.map { emaAt(d.w, d.wEma, it.t) } }
         val dayLine = remember(d, tf) { if (tf == 0) d.dEma else cs.map { emaAt(d.d, d.dEma, it.t) } }
-        val presetCount = minOf(PRESETS[tf][rangeIdx], maxOf(total, 1)).toFloat()
-        var count by remember(tf, rangeIdx, total) { mutableStateOf(presetCount) }
-        var right by remember(tf, rangeIdx, total) { mutableStateOf(total + presetCount * 0.03f) }
+        // candles on screen after a reset (double tap); set by the range and timeframe chips
+        var home by remember(d) {
+            val n = if (rangeIdx >= 0) PRESETS[tf][rangeIdx] else TF_BARS.toInt()
+            mutableStateOf(minOf(n, maxOf(total, 1)).toFloat())
+        }
+        var count by remember(d) { mutableStateOf(home) }
+        var right by remember(d) { mutableStateOf(total + home * 0.03f) }
+        // true once pinched away from the range chip, so the chip stops claiming that range
+        var zoomed by remember(d) { mutableStateOf(false) }
         var cross by remember(sym, tf) { mutableStateOf<Offset?>(null) }
         var cw by remember { mutableStateOf(0f) }
         val scope = rememberCoroutineScope()
         val flingJob = remember { arrayOfNulls<Job>(1) }
         val padRpx = with(LocalDensity.current) { PAD_R.toPx() }
 
+        fun show(bars: Float, size: Int) {
+            flingJob[0]?.cancel()
+            home = bars.coerceAtMost(maxOf(size, 1).toFloat())
+            count = home
+            right = size + home * 0.03f
+            zoomed = false
+        }
+
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("TF", fontSize = 12.sp, color = Color(0xFF4B5563), modifier = Modifier.width(34.dp))
-            TF_LABELS.forEachIndexed { i, l -> ChartChip(l, tf == i) { tf = i } }
+            TF_LABELS.forEachIndexed { i, l -> ChartChip(l, tf == i) {
+                if (tf != i) {
+                    // keep the candle width like TradingView: a longer timeframe reaches further back
+                    val size = when (i) { 0 -> d.d; 1 -> d.w; else -> d.m }.size
+                    show(minOf(count, TF_BARS), size)
+                    tf = i
+                    rangeIdx = -1
+                }
+            } }
         }
         Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("ช่วง", fontSize = 12.sp, color = Color(0xFF4B5563), modifier = Modifier.width(34.dp))
-            RANGE_LABELS.forEachIndexed { i, l -> ChartChip(l, rangeIdx == i) { rangeIdx = i } }
+            RANGE_LABELS.forEachIndexed { i, l -> ChartChip(l, rangeIdx == i && !zoomed) {
+                show(PRESETS[tf][i].toFloat(), total)
+                rangeIdx = i
+            } }
         }
         if (total == 0) {
             Text("ไม่มีข้อมูลราคา", fontSize = 13.sp, color = Color(0xFF4B5563), modifier = Modifier.padding(top = 16.dp))
@@ -280,6 +335,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             val newCount = (oldCount / zoom).coerceIn(8f, maxOf(total.toFloat(), 8f) * 1.15f)
             val idxAtC = right - oldCount * (pw - cx) / pw
             val r = idxAtC + newCount * (pw - cx) / pw - panX * newCount / pw
+            if (zoom != 1f) zoomed = true
             count = newCount
             right = r.coerceIn(minOf(newCount, total.toFloat()) * 0.3f, total + newCount * 0.15f)
         }
@@ -288,7 +344,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         Box(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(Color.White)) {
             Canvas(
                 Modifier.fillMaxSize().onSizeChanged { cw = it.width.toFloat() }
-                    .pointerInput(tf, rangeIdx, total) {
+                    .pointerInput(d, tf, total) {
                         awaitEachGesture {
                             val pw = size.width - padRpx
                             flingJob[0]?.cancel()
@@ -336,13 +392,13 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                             }
                         }
                     }
-                    .pointerInput(tf, rangeIdx, total) {
+                    .pointerInput(d, tf, total) {
                         detectTapGestures(
                             onTap = { o -> cross = if (cross == null) o else null },
-                            onDoubleTap = { count = presetCount; right = total + presetCount * 0.03f; cross = null }
+                            onDoubleTap = { show(home, total); cross = null }
                         )
                     }
-                    .pointerInput(tf, rangeIdx, total) {
+                    .pointerInput(d, tf, total) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { o -> cross = o },
                             onDrag = { ch, _ -> cross = ch.position }
