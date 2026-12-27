@@ -90,7 +90,7 @@ if C and max(C)<2026*12+9:
     print("CPI file ends",max(C)//12,max(C)%12+1)
     m=max(C)
     for k in range(m+1,2026*12+12): C[k]=C[m]*1.033**((k-m)/12)
- TYX=safe("30y",lambda:h("^TYX")); TNX=safe("10y",lambda:h("^TNX")); FVX=safe("5y",lambda:h("^FVX")); IRX=safe("3m",lambda:h("^IRX")); A=safe("acm",acm)
+TYX=safe("30y",lambda:h("^TYX")); TNX=safe("10y",lambda:h("^TNX")); FVX=safe("5y",lambda:h("^FVX")); IRX=safe("3m",lambda:h("^IRX")); A=safe("acm",acm)
 SPX=safe("spx",lambda:h("^GSPC")); SI=safe("silver",lambda:h("SI=F")); CL=safe("oil",lambda:h("CL=F")); GDX=safe("gdx",lambda:h("GDX")); GC=safe("goldfut",lambda:h("GC=F")); G=safe("gold",gold); M2=safe("m2",lambda:fred("M2SL")); KW=safe("kw_tp",lambda:fred("THREEFYTP10"))
 infl={k:100*(C[k]/last(C,k-12,2)-1) for k in C if last(C,k-12,2)}
 def trend(k):  # slow-moving inflation, weights fade 1.3% a month, ten years
