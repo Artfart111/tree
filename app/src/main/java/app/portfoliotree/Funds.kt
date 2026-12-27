@@ -217,6 +217,17 @@ object FundStore {
     fun folds(c: Context): Set<String> = prefs(c).getStringSet("folds", emptySet())?.toSet() ?: emptySet()
     fun setFolds(c: Context, v: Set<String>) { prefs(c).edit().putStringSet("folds", v).apply() }
 
+    /**
+     * The cloud file is small, so look for a newer one whenever the last look was over 15 minutes ago or the app was
+     * updated since: after an update the stored scores still come from the old formula.
+     */
+    fun shouldLook(c: Context): Boolean {
+        val last = prefs(c).getLong("lookedAt", 0L)
+        val installed = try { c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime } catch (e: Exception) { 0L }
+        return System.currentTimeMillis() - last > 15 * 60_000L || last < installed
+    }
+    fun markLooked(c: Context) { prefs(c).edit().putLong("lookedAt", System.currentTimeMillis()).apply() }
+
     fun saveRaw(c: Context, raw: String) { prefs(c).edit().putString("scan", raw).apply() }
 
     private fun factorsOf(fa: JSONArray?): List<Factor> = (0 until (fa?.length() ?: 0)).map { k ->
@@ -630,7 +641,7 @@ fun StockRow.valuation(): Double? = if (loss) null else valScore
 fun weakBargain(value: Double?, fund: Double?): Boolean =
     value != null && value >= FundScore.CHEAP && fund != null && Math.round(fund) < FundScore.WEAK
 fun EtfRow.scoreFor(weekly: Boolean): Double? = when {
-    parent == DIV_PARENT && factors.isNotEmpty() && !other -> {
+    (parent == DIV_PARENT || parent == CUSTOM_PARENT) && factors.isNotEmpty() && !other -> {
         // Income fund on gold: valuation from gold's macro factors + EMA200 (75%), dividends 25%.
         val v = FundScore.otherTotal(factors, distFor(weekly), weeklyUsed(weekly))
         val d = FundScore.divScore(dyld, dgrow, dyears)
@@ -858,7 +869,7 @@ object FundScanner {
     private const val CLOUD_MAX_AGE = 36 * 3_600_000L
 
     private fun cloud(): Pair<String, FundScan>? = try {
-        val conn = URL(CLOUD_URL + "?t=" + System.currentTimeMillis() / 600_000).openConnection() as HttpURLConnection
+        val conn = URL(CLOUD_URL + "?t=" + System.currentTimeMillis() / 60_000).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000
         conn.readTimeout = 30000
         try {
@@ -891,24 +902,44 @@ object FundScanner {
         "Basic Materials" to "XLB", "Real Estate" to "XLRE", "Utilities" to "XLU"
     )
 
+    /** A pick the cloud scan already covers is shown with exactly that data, so it never disagrees with the main list. */
+    private fun knownRow(p: CustomPick, rows: List<EtfRow>): EtfRow? {
+        val row = if (p.isEtf) {
+            rows.firstOrNull { it.sym == p.sym && it.parent != CUSTOM_PARENT && it.price != null }
+                ?.let { it.copy(alt = "ETF", sector = p.name, intl = false, parent = CUSTOM_PARENT, peRef = if (it.valScore == null) null else it.peRef) }
+        } else {
+            rows.flatMap { it.holdings }.firstOrNull { it.sym == p.sym && it.quality != null && it.price != null }?.let { h ->
+                EtfRow(
+                    p.sym, "หุ้น", p.name, h.price, null, h.emaDist, h.upside, h.pe, h.roe, null, null, null, emptyList(),
+                    if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else if (h.valScore == null) NO_VALUATION else null,
+                    de = h.de, margin = h.margin, growth = h.growth, fund = h.fund, peRef = if (h.valScore == null) null else h.peerPe,
+                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
+                )
+            }
+        }
+        return row?.let { it.copy(score = it.scoreFor(false)) }
+    }
+
     private suspend fun customRow(p: CustomPick, rows: List<EtfRow>): EtfRow {
+        knownRow(p, rows)?.let { return it }
         val secRef = secRefOf(rows)
         var ref = secRef
         val row = if (p.isEtf) {
-            etf(SectorEtf(p.sym, "ETF", p.name, parent = CUSTOM_PARENT)).copy(parent = CUSTOM_PARENT, sector = p.name)
+            // Stocks inside that the cloud knows keep their one score; only the rest is estimated on the phone.
+            val known = rows.flatMap { it.holdings }.filter { it.quality != null }.associateBy { it.sym }
+            val e = etf(SectorEtf(p.sym, "ETF", p.name, parent = CUSTOM_PARENT))
+            val hs = e.holdings.map { h -> known[h.sym]?.copy(weight = h.weight) ?: h }
+            e.copy(parent = CUSTOM_PARENT, sector = p.name, holdings = hs, fund = weighted(hs) { it.fund })
         } else {
             var sector = ""
             val st = stock(p.sym, p.name, 0.0) { sector = it }
             // Judge a stock against its own industry's fund, so a REIT is not measured with a tech yardstick.
             ref = SECTOR_FUND[sector]?.let { f -> rows.firstOrNull { it.sym == f }?.pe } ?: secRef
-            // The cloud scan knows about 10 years of this stock when it sits in one of the scanned funds.
-            val known = rows.flatMap { it.holdings }.firstOrNull { it.sym == p.sym && it.quality != null }
             EtfRow(
                 p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, null, null, null,
-                emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else null,
-                de = st.de, margin = st.margin, growth = st.growth, fund = known?.fund ?: st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW,
-                valScore = known?.valScore, quality = known?.quality ?: st.quality,
-                debtLabel = known?.debtLabel ?: st.debtLabel, debt = known?.debt ?: st.debt
+                emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else if (st.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else null,
+                de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW,
+                quality = st.quality, debtLabel = st.debtLabel, debt = st.debt
             )
         }
         return row.copy(peRef = ref).let { it.copy(score = it.scoreFor(false)) }
@@ -955,6 +986,7 @@ object FundScanner {
         if (running) return@withContext "กำลังดึงข้อมูลอยู่แล้ว"
         progress("กำลังโหลดข้อมูลล่าสุด…")
         val remote = cloud()
+        if (remote != null) FundStore.markLooked(c)
         if (remote != null && System.currentTimeMillis() - remote.second.at < CLOUD_MAX_AGE && remote.second.rows.any { it.sym == "VYMI" }) {
             val local = FundStore.load(c)
             if (local == null || remote.second.at > local.at) FundStore.saveRaw(c, remote.first)
@@ -1092,7 +1124,7 @@ fun FundsRoot(ctx: Context) {
     }
 
     LaunchedEffect(Unit) {
-        if (scan.needsRefresh()) run()
+        if (scan.needsRefresh() || FundStore.shouldLook(ctx)) run()
     }
 
     val all = scan?.rows ?: emptyList()
@@ -1414,7 +1446,7 @@ private fun FundList(
             }
         }
         item {
-            FoldHead("หุ้นและ ETF ที่เลือกเอง", "ใช้คะแนนสูตรเดียวกัน · แตะเพื่อดูไส้ใน", customRows.size, isOpen("custom")) { toggle("custom") }
+            FoldHead("หุ้นและ ETF ที่เลือกเอง", "ตัวที่อยู่ในหน้าหลักได้คะแนนเท่ากัน · แตะเพื่อดูไส้ใน", customRows.size, isOpen("custom")) { toggle("custom") }
             TextButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
             if (customRows.isEmpty() && isOpen("custom")) Text("ยังไม่มีรายการ กด + แล้วพิมพ์ชื่อหรือสัญลักษณ์ เช่น IHAK, VOO, AAPL", fontSize = 12.sp, color = F_MUTED)
         }
@@ -1442,7 +1474,7 @@ private fun FundList(
                     "ป้าย ถูก/กลาง/แพง ดูจากความถูกแพงอย่างเดียว โดยเทียบแต่ละกลุ่มกับอดีต 5 และ 10 ปีของตัวเอง ไม่เทียบข้ามกลุ่ม (50 = ระดับปกติ) " +
                     "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ล่วงหน้า " +
                     "หุ้นในกอง: เทียบอดีตตัวเอง 70% เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield เทียบอดีต และดอกเบี้ยแท้จริง · " +
-                    "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) · " +
+                    "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: ถ้าอยู่ในข้อมูลหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) เป็นค่าประมาณ · " +
                     "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · หุ้นที่ขาดทุนหรือข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · ถูก ⚠ = ราคาถูกแต่พื้นฐานต่ำกว่า 45 · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ และ BLS (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
@@ -1579,7 +1611,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                 SectionHead("ตัวชี้วัด", "P/E ทั้งกอง · ที่เหลือจากหุ้นท็อป 10")
                 MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ดูประกอบ ไม่คิดคะแนน", it) })
                 MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
-                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), if (r.parent == DIV_PARENT) "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15" else "ถูกแพง 60 · พื้นฐาน 25 · EMA 15", it) })
+                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), if (r.dyld != null) "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15" else "ถูกแพง 60 · พื้นฐาน 25 · EMA 15", it) })
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
                 if (r.quality != null) Text(r.quality, fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 8.dp))
                 MetricRow({
@@ -1599,7 +1631,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             }
         }
         items(holds) { h ->
-            StockCard(h, holds.indexOf(h) + 1, weekly, holdRef.takeIf { r.parent == CUSTOM_PARENT }, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
+            StockCard(h, holds.indexOf(h) + 1, weekly, holdRef.takeIf { r.parent == CUSTOM_PARENT && r.valScore == null }, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
         }
         item {
             Text(
