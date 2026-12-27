@@ -104,19 +104,26 @@ def fund_pe(holdings, key):
 
 
 def yield_series(px, divs):
-    """Monthly dividend yield from the last year's worth of payments (counted by number, so shifting dates do no harm)."""
+    """Monthly dividend yield. A "year" is the 340 days up to the latest payment, so pay dates that drift by a few
+    weeks and small extra payments neither drop out nor count twice."""
     if len(divs) < 8 or not px:
-        return []
-    now = px[-1][0]
-    n = round(sum(1 for t, _ in divs if t > now - 5 * YEAR) / 5)
-    if n < 1:
         return []
     out = []
     for t, p in monthly(px):
         k = [d for d in divs if d[0] <= t]
-        if len(k) >= n and p > 0:
-            out.append((t, sum(v for _, v in k[-n:]) / p))
+        if k and p > 0 and t - k[-1][0] < 400 * 86400 and k[0][0] < t - YEAR:
+            out.append((t, sum(v for d, v in k if d > k[-1][0] - 340 * 86400) / p))
     return out
+
+
+def usable_yield(ys, now):
+    """Latest yield, or None when one-off capital-gain payouts or a bad split adjustment make it meaningless."""
+    v = sorted(y for t, y in ys if t >= now - 5 * YEAR and y > 0)
+    if len(v) < 36 or ys[-1][1] < 0.005:
+        return None
+    mid = v[len(v) // 2]
+    wild = sum(1 for y in v if not 0.5 < y / mid < 2) / len(v)
+    return ys[-1][1] if 0.5 < ys[-1][1] / mid < 2 and wild < 0.15 else None
 
 
 def whole_fund(eh):
@@ -146,7 +153,8 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
     fp = lambda v: "–" if v is None else f"{v * 100:.2f}%"
     parts = []
     hist, cur, cover, count = fund_pe(holdings, "ey")
-    enough = count >= 6 and (cover >= 0.10 or all(h["weight"] <= 0 for h in holdings))
+    equal = all(h["weight"] <= 0 for h in holdings)
+    enough = (count >= 6 and (cover >= 0.20 or equal)) or (count >= 4 and cover >= 0.25 and not equal)
     s, avg = own_score(hist, cur, now) if enough else (None, None)
     note = "" if enough else f" · ข้อมูลไม่พอ (มีกำไรย้อนหลัง {count} หุ้น {cover * 100:.0f}% ของกอง)"
     w_pe = {FORWARD: 0.6, NORMAL: 0.4, YIELD: 0.3, INTL: 0.5, INCOME: 0.5}[method]
@@ -163,16 +171,16 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
         parts.append(part("P/E ล่วงหน้า 1 ปี", f"{f1(fpe)} (ปกติ {f1(avg * FWD_RATIO if avg else None)})", s2, 0.4, "ใช้กำไรที่นักวิเคราะห์คาด"))
     if method in (YIELD, INTL, INCOME):
         ys = yield_series(px, divs)
-        y = ys[-1][1] if ys and ys[-1][1] >= 0.005 else None
+        y = usable_yield(ys, now)
         s2, a2 = own_score(ys, y, now, high_is_cheap=True)
-        parts.append(part("ปันผลเทียบอดีตของตัวเอง", f"{fp(y)} (ปกติ {fp(a2)})", s2, 0.4 if method == YIELD else 0.5, "ปันผลสูงกว่าปกติ = ราคาถูก"))
+        parts.append(part("ปันผลเทียบอดีตของตัวเอง", f"{fp(y)} (ปกติ {fp(a2)})", s2, 0.4 if method == YIELD else 0.5, "ปันผลสูงกว่าปกติ = ราคาถูก" + ("" if y is not None else " · ใช้ไม่ได้ (ข้อมูลไม่พอหรือมีปันผลพิเศษ)")))
         if method == YIELD:
             spread = []
             for t, v in ys:
                 r = [x for tt, x in tnx if tt <= t + 4 * 86400]
                 if r:
                     spread.append((t, v - r[-1] / 100))
-            cs = spread[-1][1] if spread else None
+            cs = spread[-1][1] if spread and y is not None else None
             s3, a3 = own_score(spread, cs, now, log=False, floor=0.004, high_is_cheap=True)
             parts.append(part("ปันผลลบ yield พันธบัตร 10 ปี", f"{fp(cs)} (ปกติ {fp(a3)})", s3, 0.3, "ยิ่งต่ำกว่าปกติ ยิ่งแพงเมื่อเทียบพันธบัตร"))
     return blend(parts), parts

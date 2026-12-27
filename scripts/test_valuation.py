@@ -29,6 +29,11 @@ wide = [(t, 20 * math.exp(0.3 * math.sin(i))) for i, (t, _) in enumerate(hist)]
 assert va.own_score(wide, 17, NOW)[0] < va.own_score(hist, 17, NOW)[0]  # swingy groups get a wider band
 divs = [(NOW - 91.3 * 86400 * i - 86400 * (i % 3) * 4, 1.0) for i in range(60)][::-1]
 ys = va.yield_series(px, divs); assert all(abs(v - 0.04) < 1e-9 for _, v in ys[2:]), "shifting pay dates"
+assert va.usable_yield(ys, NOW) is not None
+assert va.usable_yield(va.yield_series(px, divs + [(NOW - 86400, 12.0)]), NOW) is None  # one-off payout
+two = [(NOW - 182.6 * 86400 * i - 86400 * (i % 2) * 9, 1.5) for i in range(30)][::-1]
+two = sorted(two + [(t + 14 * 86400, 0.01) for t, _ in two[1::2]])  # half-yearly payer with tiny extras
+near(100 * va.usable_yield(va.yield_series(px, two), NOW), 3.0, 0.05)
 assert va.whole_fund({"pe": 3.9, "pb": 0.59, "pcf": 0.23})[0] is None   # Brazil's broken row
 near(va.whole_fund({"pe": 0.04, "pb": 0.1, "pcf": 0.05})[0], 25, 0.01)
 v, parts = va.fund_valuation(va.INTL, hold[:1], px, [], [], NOW); assert v is None  # one stock is not enough
