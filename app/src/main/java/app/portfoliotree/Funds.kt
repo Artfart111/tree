@@ -1211,7 +1211,7 @@ private fun FactorCard(f: Factor) {
             Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(f.hint, fontSize = 11.sp, color = F_MUTED)
         }
-        if (f.weight > 0) ScoreChip(f.score)
+        if (f.weight > 0 || f.score != null) ScoreChip(f.score)
     }
 }
 
