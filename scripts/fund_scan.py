@@ -35,8 +35,9 @@ COUNTRIES = [
     ("EWZ", "ตลาดเกิดใหม่", "บราซิล", "VWO"), ("EWW", "ตลาดเกิดใหม่", "เม็กซิโก", "VWO"),
     ("EWM", "ตลาดเกิดใหม่", "มาเลเซีย", "VWO"), ("SET50", "ตลาดเกิดใหม่", "ไทย (SET50)", "VWO"),
 ]
+BTC = "BTC-USD"  # bitcoin itself: IBIT only has prices since 2024, too few weeks for EMA200
 OTHERS = [
-    ("IBIT", "BTC-USD", "บิตคอยน์", "btc"), ("GLD", "IAU", "ทองคำ", "gold"),
+    (BTC, "IBIT", "บิตคอยน์", "btc"), ("GLD", "IAU", "ทองคำ", "gold"),
     ("TLT", "IEF", "พันธบัตรรัฐบาลสหรัฐฯ ระยะยาว", "bond"), ("BND", "AGG", "พันธบัตรรวมสหรัฐฯ", "bond"),
 ]
 
@@ -122,6 +123,15 @@ def mix(parts):
 def total(val, r):
     """No valuation, no score: quality and trend alone cannot say cheap or expensive."""
     return None if val is None else mix([(val, W_VAL), (r.get("fund"), W_FUND), (row_ema(r), W_EMA)])
+
+
+def macro_total(r):
+    """Bitcoin, gold and bonds: their measures foretell returns only loosely, so scores count half as far from 50.
+
+    The cheap/dear label still uses the full score. Bitcoin leaves EMA200 out: its 200-week average already covers it.
+    """
+    parts = [(None if f["score"] is None else 50 + (f["score"] - 50) / 2, f["weight"]) for f in r["factors"]]
+    return None if r["val"] is None else mix(parts + ([] if r["sym"] == BTC else [(row_ema(r), W_EMA)]))
 
 
 def div_score(r):
@@ -354,6 +364,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     wpx = history(idx, "10y", "1wk")
     ema_w = ema200([v for _, v in wpx])
     dist_w = price / ema_w - 1 if ema_w else None
+    old = [v for t, v in wpx if t <= time.time() - 365 * 86400]
     i = info(idx)
     yld = num(i.get("yield"))
     exp = num(i.get("netExpenseRatio"))
@@ -396,6 +407,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
         "growth": weighted(holdings, "growth"), "fund": fund,
         "growthMed": weighted(holdings, "growthMed"), "upShare": weighted(holdings, "upShare"), **dict(zip(("debtLabel", "debt"), fund_debt(holdings))), "peRef": None, "factors": [],
         "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
+        **({"chg1y": price / old[-1] - 1} if other and old else {}),
         **dict(zip(("dyld", "dgrow", "dyears"), div_stats(sym, price) if parent == DIV_PARENT and kind != "ref" else (None, None, None))),
     }
 
@@ -440,25 +452,59 @@ def real_yields():
 
 
 def cpi():
-    """US consumer prices by month {(year, month): index} since 2000 from BLS (10 years per request without a key)."""
+    """US consumer prices by month {(year, month): index} since 1970.
+
+    The long history comes from a public copy on GitHub and the last 10 years from BLS itself, which only answers a few
+    requests a day without a key. Either one alone is enough to go on.
+    """
+    def get(u):
+        return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read().decode()
+
     out, y = {}, date.today().year
-    for a in range(2000, y + 1, 10):
-        u = f"https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0?startyear={a}&endyear={min(a + 9, y)}"
-        d = json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read())
-        for s in d["Results"]["series"]:
-            for r in s["data"]:
+    try:
+        for r in csv.reader(io.StringIO(get("https://raw.githubusercontent.com/datasets/cpi-us/main/data/cpiai.csv"))):
+            if len(r) > 1 and r[0][:4].isdigit() and int(r[0][:4]) >= 1970 and num(r[1]):
+                out[(int(r[0][:4]), int(r[0][5:7]))] = float(r[1])
+    except Exception as e:  # noqa: BLE001
+        print(f"  cpi history: {e}", file=sys.stderr)
+    for a in ([y - 9] if out else range(1970, y + 1, 10)):
+        try:
+            d = json.loads(get(f"https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0?startyear={a}&endyear={min(a + 9, y)}"))
+            for r in d["Results"]["series"][0]["data"]:
                 if r["period"] != "M13" and num(r["value"]) is not None:
                     out[(int(r["year"]), int(r["period"][1:]))] = float(r["value"])
+        except Exception as e:  # noqa: BLE001
+            print(f"  BLS {a}: {e!r}", file=sys.stderr)
     if not out:
-        raise RuntimeError("BLS ไม่มีข้อมูล")
+        raise RuntimeError("ไม่มีข้อมูลเงินเฟ้อ")
+    if max(out) < (y - 1, date.today().month):
+        raise RuntimeError(f"ข้อมูลเงินเฟ้อเก่าเกินไป {max(out)}")
     return out
+
+
+def mvrv():
+    """Bitcoin's market value against what its holders paid, from blockchain data (shown only, not scored)."""
+    start = (date.today() - timedelta(days=10)).isoformat()
+    for u, pick in (
+        ("https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur&frequency=1d&start_time=" + start,
+         lambda d: [num(r.get("CapMVRVCur")) for r in d["data"]]),
+        ("https://api.blockchain.info/charts/mvrv?timespan=30days&format=json", lambda d: [num(r["y"]) for r in d["values"]]),
+    ):
+        try:
+            raw = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read()
+            got = [v for v in pick(json.loads(raw)) if v]
+            if got:
+                return got[-1]
+        except Exception as e:  # noqa: BLE001
+            print(f"  mvrv: {e}", file=sys.stderr)
+    return None
 
 
 def pct(x):
     return "–" if x is None else f"{x:.2f}%"
 
 
-def macro_factors(sym, kind, m):
+def macro_factors(sym, kind, m, year=None):
     """(factors, valuation score). Only true cheap/expensive factors feed the valuation; tailwinds count in the total alone."""
     def fail(key):
         return " · ดึงไม่สำเร็จ: " + m["err"].get(key, "ข้อมูลไม่พอ")
@@ -466,23 +512,28 @@ def macro_factors(sym, kind, m):
     now, out, vals = time.time(), [], 1
     if kind == "bond":
         key, name, real_key = ("y30", "30 ปี", "30 YR") if sym == "TLT" else ("y5", "5 ปี", "5 YR")
-        ser = m[key]
-        cur = ser[-1][1] if ser else None
-        s, avg = va.own_score(ser, cur, now, log=False, floor=0.3, high_is_cheap=True)
-        out.append(va.part(f"Yield {name} เทียบอดีต", f"{pct(cur)} (เฉลี่ย 5 ปี {pct(avg)})", s, 0.55,
-                           "yield สูงกว่าปกติ = ราคาพันธบัตรถูก" + ("" if s is not None else fail(key))))
-        rl = m["real"].get(real_key) or m["real"].get("10 YR")
-        s = None if rl is None else clamp01(rl / 3.5) * 100
-        out.append(va.part(f"ดอกเบี้ยแท้จริง {name if m['real'].get(real_key) else '10 ปี'} (หักเงินเฟ้อ)", pct(rl), s, 0.30,
-                           "ยิ่งสูงยิ่งคุ้มที่จะถือ (3.5% ขึ้นไป = เต็ม)" + ("" if s is not None else fail("real"))))
+        cur = m[key][-1][1] if m[key] else None
+        ser = ser_infl = m["over_inflation"].get(key, [])
+        s = va.extra_yield_score(ser)
+        out.append(va.part(f"Yield {name} หลังหักเงินเฟ้อระยะยาว", "–" if not ser else f"{ser[-1][1]:.2f}% ({cur:.2f}% − {cur - ser[-1][1]:.2f}%)", s, 0.55,
+                           "เทียบทุกเดือนตั้งแต่ปี 1985: ได้มากที่สุด = 100" + ("" if s is not None else fail("cpi"))))
+        ser = m["over_bills"].get(key, [])
+        s = va.extra_yield_score(ser)
+        out.append(va.part(f"Yield {name} ลบดอกเบี้ย 3 เดือน", pct(ser[-1][1] if ser else None), s, 0.30,
+                           "ส่วนที่ได้เพิ่มจากการถือยาว เทียบตั้งแต่ปี 1985" + ("" if s is not None else fail("bill"))))
         vals = 2
+        rl = m["real"].get(real_key)
+        if rl is not None and cur is not None:
+            cheaper = ser_infl and rl > ser_infl[-1][1]
+            out.append(va.part(f"ดอกเบี้ยแท้จริงที่ตลาดให้ {name}", pct(rl), None, 0.0,
+                               f"ดูประกอบ ไม่คิดคะแนน · ตลาดคาดเงินเฟ้อเฉลี่ย {cur - rl:.1f}%" + (" ถ้าเป็นจริง พันธบัตรถูกกว่าที่คะแนนบอก" if cheaper else "")))
     elif kind == "gold":
         ser = m["goldreal"]
         cur = ser[-1][1] if ser else None
         s = va.percentile_score(ser, cur)
         mid = sorted(v for _, v in ser)[len(ser) // 2] if ser else None
         out.append(va.part("ราคาทองหลังหักเงินเฟ้อ เทียบตั้งแต่ปี 2000", "–" if cur is None else f"${cur:,.0f} (กลาง ${mid:,.0f})", s, 0.50,
-                           "แพงกว่าทุกช่วงในอดีต = 0 ถูกกว่าทุกช่วง = 100" + ("" if s is not None else fail("cpi"))))
+                           "แพงกว่าทุกช่วงในอดีต = 0 · ใช้มองระยะ 10 ปี ไม่บอกทิศทาง 1-5 ปี" + ("" if s is not None else fail("cpi"))))
         rl = m["real"].get("10 YR")
         s = None if rl is None else clamp01((3.0 - rl) / 3.0) * 100
         out.append(va.part("ดอกเบี้ยแท้จริง 10 ปี (แรงหนุน)", pct(rl), s, 0.20, "ต่ำ = หนุนทองคำ (0% หรือต่ำกว่า = เต็ม)" + ("" if s is not None else fail("real"))))
@@ -495,13 +546,19 @@ def macro_factors(sym, kind, m):
         ser = m["btcmult"]
         cur = ser[-1][1] if ser else None
         s = va.percentile_score(ser, cur)
-        out.append(va.part("ราคาเทียบเส้นเฉลี่ย 200 สัปดาห์", "–" if cur is None else f"{cur:.2f} เท่า", s, 0.60,
+        out.append(va.part("ราคาเทียบเส้นเฉลี่ย 200 สัปดาห์", "–" if cur is None else f"{cur:.2f} เท่า", s, 0.70,
                            "เทียบกับทุกสัปดาห์ในอดีต: ถูกที่สุด = 100 แพงที่สุด = 0" + ("" if s is not None else fail("btc"))))
         dd = m["btc"] / m["btchigh"] - 1 if m["btc"] and m["btchigh"] else None
         s = None if dd is None else clamp01(-dd / 0.8) * 100
-        out.append(va.part("ห่างจากจุดสูงสุดเดิม", "–" if dd is None else f"{dd * 100:.1f}%", s, 0.25,
+        out.append(va.part("ห่างจากจุดสูงสุดเดิม", "–" if dd is None else f"{dd * 100:.1f}%", s, 0.30,
                            "ลงจากยอด 80% ขึ้นไป = เต็ม" + ("" if s is not None else fail("btc"))))
         vals = 2
+        if m["mvrv"]:
+            out.append(va.part("MVRV (ราคาเทียบต้นทุนเฉลี่ยผู้ถือ)", f"{m['mvrv']:.2f} เท่า", None, 0.0,
+                               "ดูประกอบ ไม่คิดคะแนน · ก้นรอบปี 2015, 2018, 2022 อยู่ที่ 0.56-0.78"))
+    if year is not None:
+        out.append(va.part(f"ราคา {sym} เทียบปีก่อน", f"{year * 100:+.1f}%", None, 0.0,
+                           "ดูประกอบ ไม่คิดคะแนน" + (" · ไม่รวมดอกเบี้ยที่ได้รับ" if kind == "bond" else "")))
     head = out[:vals]
     return out, va.blend(head) if head[0]["score"] is not None else None
 
@@ -519,8 +576,14 @@ def load_macro():
     def rates(sym):  # very old Yahoo rate data was quoted x10
         return [(t, v / 10 if v > 20 else v) for t, v in history(sym, "10y", "1wk")]
 
-    for key, sym in (("y10", "^TNX"), ("y30", "^TYX"), ("y5", "^FVX")):
-        m[key] = safe(key, lambda s=sym: rates(s), [])
+    def monthly_rates(sym):  # one value a month since 1985; the latest is today's
+        got = {}
+        for t, v in history(sym, "max", "1mo"):
+            d = time.gmtime(t + 3 * 86400)  # month bars start on the 1st, New York time
+            got[(d.tm_year, d.tm_mon)] = (t, v / 10 if v > 20 else v)
+        return got
+
+    m["y10"] = safe("y10", lambda: rates("^TNX"), [])
     dxy = safe("dxy", lambda: closes("DX-Y.NYB", "5y", "1wk"), [])
     btc = safe("btc", lambda: history("BTC-USD", "max", "1wk"), [])
     if len(btc) < 300:  # Yahoo may switch "max" to monthly bars
@@ -528,12 +591,22 @@ def load_macro():
     c = [v for _, v in btc]
     m["real"] = safe("real", real_yields, {})
     gold, prices = safe("gold", lambda: history("GC=F", "max", "1mo"), []), safe("cpi", cpi, {})
+    m["mvrv"], bills = safe("mvrv", mvrv, None), safe("bill", lambda: monthly_rates("^IRX"), {})
+    trend = va.inflation_trend(prices)
+    m["over_inflation"], m["over_bills"] = {}, {}
+    for key, sym in (("y30", "^TYX"), ("y5", "^FVX")):
+        ys = safe(key, lambda s=sym: monthly_rates(s), {})
+        m[key] = [ys[k] for k in sorted(ys)]
+        m["over_inflation"][key] = [(ys[k][0], ys[k][1] - trend(*k)) for k in sorted(ys) if trend(*k) is not None]
+        m["over_bills"][key] = [(ys[k][0], ys[k][1] - bills[k][1]) for k in sorted(ys) if k in bills]
     if gold and prices:
         latest = prices[max(prices)]
         real = []
         for t, v in gold:
             d = time.gmtime(t + 3 * 86400)
-            real.append((t, v * latest / prices.get((d.tm_year, d.tm_mon), latest)))
+            known = [k for k in prices if k <= (d.tm_year, d.tm_mon)]  # a month can be missing (Oct 2025 was never published)
+            if known:
+                real.append((t, v * latest / prices[max(known)]))
         m["goldreal"] = real
     else:
         m["goldreal"] = []
@@ -595,8 +668,8 @@ def main():
     ctry_ref = {reg: median([r["pe"] for r in out if r["parent"] and r["parent"] != DIV_PARENT and r["alt"] == reg]) for reg in ("พัฒนาแล้ว", "ตลาดเกิดใหม่")}
     for r in out:
         if r["other"]:
-            r["factors"], r["val"] = macro_factors(r["sym"], kinds[r["sym"]], m)
-            r["score"] = None if r["val"] is None else mix([(f["score"], f["weight"]) for f in r["factors"]] + [(row_ema(r), W_EMA)])
+            r["factors"], r["val"] = macro_factors(r["sym"], kinds[r["sym"]], m, r.pop("chg1y", None))
+            r["score"] = macro_total(r)
             r["err"] = NO_DATA if r["val"] is None else None
         elif r.get("price") is not None:
             ref = ctry_ref.get(r["alt"]) if r["parent"] and r["parent"] != DIV_PARENT else sec_ref

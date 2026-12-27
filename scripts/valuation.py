@@ -47,6 +47,28 @@ def percentile_score(series, cur):
     return None if cur is None or len(v) < 36 else 100 * sum(1 for x in v if x > cur) / len(v)
 
 
+def inflation_trend(prices):
+    """{(year, month): CPI} -> function(year, month) giving the slow-moving inflation rate known before that month.
+
+    Yearly inflation of the last 10 years, each month counting 1.3% less than the one after it. Bond yields only pay for
+    what is left above this, and that gap told later bond returns apart better than the yield itself.
+    """
+    at = {y * 12 + m: v for (y, m), v in prices.items()}
+    yearly = {k: 100 * (v / at[k - 12] - 1) for k, v in at.items() if k - 12 in at}
+
+    def trend(y, m):
+        k = y * 12 + m
+        got = [(0.987 ** i, yearly[k - i]) for i in range(1, 121) if k - i in yearly]
+        return sum(w * v for w, v in got) / sum(w for w, _ in got) if len(got) >= 60 else None
+
+    return trend
+
+
+def extra_yield_score(series):
+    """100 = the latest extra yield [(time, value)] beats its whole past, 0 = the lowest ever."""
+    return percentile_score([(t, -v) for t, v in series], -series[-1][1]) if series else None
+
+
 def monthly(px):
     """Every fourth weekly close plus the latest."""
     return px[::-1][::4][::-1]

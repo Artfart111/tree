@@ -21,6 +21,8 @@ internal enum class DemoStyle(val label: String) {
 }
 
 internal const val DEMO_CASH = "USD"
+/** Always the mixed bond fund: long bonds (TLT) swing far more, and their score told good times from bad less well. */
+internal const val DEMO_BOND = "BND"
 /** A stock is held only when its score is at least this; the sector weight is split among those that qualify (up to 3). */
 internal const val DEMO_MIN_STOCK_SCORE = 70.0
 /** A stock must also have a fundamentals score of at least this (stocks with no fundamentals data are excluded). */
@@ -121,10 +123,10 @@ private fun demoEtfPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): 
         holdings += DemoHolding(sym, name, group, w, score = sc)
     }
     satellite("GLD", "ทองคำ", DemoGroup.GOLD, caps.gold, 0.03)
-    satellite("IBIT", "บิตคอยน์", DemoGroup.BITCOIN, caps.btc)
+    satellite(BITCOIN, "บิตคอยน์", DemoGroup.BITCOIN, caps.btc)
     // Whatever is left goes to bonds first (up to the cap), then cash.
     val left = (1.0 - holdings.sumOf { it.weight }).coerceAtLeast(0.0)
-    val bondSym = listOf("BND", "TLT").maxByOrNull { score(it) ?: -1.0 } ?: "BND"
+    val bondSym = DEMO_BOND
     val bonds = minOf(left, caps.bonds)
     if (bonds > 0.0) holdings += DemoHolding(bondSym, catalog.getValue(bondSym).sector, DemoGroup.BONDS, bonds, score = score(bondSym))
     if (left - bonds > 1e-9) holdings += DemoHolding(DEMO_CASH, DemoGroup.CASH.label, DemoGroup.CASH, left - bonds)
@@ -175,7 +177,7 @@ private fun demoDivTail(
         holdings += DemoHolding("IAUI", "ทองคำ + ออปชัน (IAUI)", DemoGroup.GOLD, w, score = sc)
     }
     val left = (1.0 - holdings.sumOf { it.weight } - waitingCash).coerceAtLeast(0.0)
-    val bondSym = listOf("BND", "TLT").maxByOrNull { rows[it]?.scoreFor(weekly) ?: -1.0 } ?: "BND"
+    val bondSym = DEMO_BOND
     val bonds = minOf(left, caps.bonds)
     if (bonds > 0.0) holdings += DemoHolding(bondSym, catalog.getValue(bondSym).sector, DemoGroup.BONDS, bonds, score = rows[bondSym]?.scoreFor(weekly))
     val cash = left - bonds + waitingCash
@@ -298,7 +300,7 @@ private fun demoCustomPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean
     }
     val byRow = rows.associateBy { it.sym }
     val left = (1.0 - holdings.sumOf { it.weight }).coerceAtLeast(0.0)
-    val bondSym = listOf("BND", "TLT").maxByOrNull { byRow[it]?.scoreFor(weekly) ?: -1.0 } ?: "BND"
+    val bondSym = DEMO_BOND
     val bonds = minOf(left, caps.bonds)
     if (bonds > 1e-9) holdings += DemoHolding(bondSym, FUND_ALL.first { it.sym == bondSym }.sector, DemoGroup.BONDS, bonds, score = byRow[bondSym]?.scoreFor(weekly))
     val cash = left - bonds
@@ -388,12 +390,11 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
         }
         when (group) {
             DemoGroup.BONDS -> {
-                val candidates = listOf("BND", "TLT")
-                val symbol = candidates.maxBy { rows[it]?.scoreFor(weekly) ?: -1.0 }
+                val symbol = DEMO_BOND
                 holdings += DemoHolding(symbol, catalog.getValue(symbol).sector, group, total, score = rows[symbol]?.scoreFor(weekly))
             }
             DemoGroup.GOLD -> holdings += DemoHolding("GLD", "SPDR Gold Shares", group, total)
-            DemoGroup.BITCOIN -> holdings += DemoHolding("IBIT", "iShares Bitcoin Trust", group, total)
+            DemoGroup.BITCOIN -> holdings += DemoHolding(BITCOIN, "บิตคอยน์", group, total, score = rows[BITCOIN]?.scoreFor(weekly))
             DemoGroup.CASH -> holdings += DemoHolding(DEMO_CASH, group.label, group, total)
             else -> Unit
         }

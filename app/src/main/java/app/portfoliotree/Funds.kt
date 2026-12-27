@@ -90,9 +90,13 @@ val FUND_SECTORS = listOf(
     SectorEtf("XLU", "VPU", "สาธารณูปโภค")
 )
 
-/** Assets outside the 11 sectors: no stock holdings, so they are ranked by EMA200 only. */
+/** Bitcoin itself. IBIT only has prices since 2024, too few weeks for EMA200; it stays as the fund alternative. */
+internal const val BITCOIN = "BTC-USD"
+internal const val BITCOIN_FUND = "IBIT"
+
+/** Assets outside the 11 sectors: no stock holdings, so they are judged on their own measures (scripts/fund_scan.py). */
 val FUND_OTHERS = listOf(
-    SectorEtf("IBIT", "BTC-USD", "บิตคอยน์", true, "btc"),
+    SectorEtf(BITCOIN, "IBIT", "บิตคอยน์", true, "btc"),
     SectorEtf("GLD", "IAU", "ทองคำ", true, "gold"),
     SectorEtf("TLT", "IEF", "พันธบัตรรัฐบาลสหรัฐฯ ระยะยาว", true, "bond"),
     SectorEtf("BND", "AGG", "พันธบัตรรวมสหรัฐฯ", true, "bond")
@@ -197,7 +201,7 @@ data class EtfRow(
 data class FundScan(val rows: List<EtfRow>, val at: Long)
 
 internal fun FundScan?.needsRefresh(): Boolean =
-    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND } || rows.none { it.sym == "VYMI" } || rows.none { it.valScore != null }
+    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND } || rows.none { it.sym == "VYMI" } || rows.none { it.sym == BITCOIN } || rows.none { it.valScore != null }
 
 private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
@@ -589,9 +593,12 @@ object FundScore {
         return Pair(minOf(score, SHORT_CAP), text)
     }
 
-    /** Factors plus EMA200 at 15%; missing parts are left out and the rest re-weighted. */
+    /**
+     * Bitcoin, gold and bonds: factors plus EMA200 at 15%; missing parts are left out and the rest re-weighted.
+     * These measures foretell returns only loosely, so each counts half as far from 50. The cheap/dear label uses the full score.
+     */
     fun otherTotal(fs: List<Factor>, dist: Double?, weekly: Boolean = false): Double? {
-        val parts = fs.mapNotNull { f -> f.score?.let { Pair(it, f.weight) } } +
+        val parts = fs.mapNotNull { f -> f.score?.let { Pair(50 + (it - 50) / 2, f.weight) } } +
             listOfNotNull(emaScore(dist, weekly)?.let { Pair(it, W_EMA) })
         val w = parts.sumOf { it.second }
         return if (w <= 0) null else parts.sumOf { it.first * it.second } / w
@@ -631,6 +638,8 @@ object FundScore {
 
 /** EMA200 distance for the chosen time frame; weekly falls back to daily when there are fewer than 200 weekly bars. */
 fun EtfRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist else emaDist
+/** Bitcoin's own measure is already the 200-week average, so EMA200 is shown but not counted again. */
+fun EtfRow.countsEma(): Boolean = sym != BITCOIN && sym != BITCOIN_FUND
 fun EtfRow.weeklyUsed(weekly: Boolean): Boolean = weekly && emaDistW != null
 /** Cheap/dear score. The user's own picks have no cloud history, so they use P/E against [EtfRow.peRef]. */
 fun EtfRow.valuation(): Double? = valScore ?: if (parent == CUSTOM_PARENT) FundScore.peScore(pe, peRef) else null
@@ -643,11 +652,11 @@ fun weakBargain(value: Double?, fund: Double?): Boolean =
 fun EtfRow.scoreFor(weekly: Boolean): Double? = when {
     (parent == DIV_PARENT || parent == CUSTOM_PARENT) && factors.isNotEmpty() && !other -> {
         // Income fund on gold: valuation from gold's macro factors + EMA200 (75%), dividends 25%.
-        val v = FundScore.otherTotal(factors, distFor(weekly), weeklyUsed(weekly))
+        val v = FundScore.otherTotal(factors, if (countsEma()) distFor(weekly) else null, weeklyUsed(weekly))
         val d = FundScore.divScore(dyld, dgrow, dyears)
         if (v == null) d else if (d == null) v else v * 0.75 + d * 0.25
     }
-    other -> if (valScore == null) null else FundScore.otherTotal(factors, distFor(weekly), weeklyUsed(weekly))
+    other -> if (valScore == null) null else FundScore.otherTotal(factors, if (countsEma()) distFor(weekly) else null, weeklyUsed(weekly))
     price == null || valuation() == null -> null
     dyld != null || dgrow != null -> FundScore.totalDiv(
         valuation(), distFor(weekly), fund, FundScore.divScore(dyld, dgrow, dyears), weeklyUsed(weekly)
@@ -929,7 +938,11 @@ object FundScanner {
             val known = rows.flatMap { it.holdings }.filter { it.quality != null }.associateBy { it.sym }
             val e = etf(SectorEtf(p.sym, "ETF", p.name, parent = CUSTOM_PARENT))
             val hs = e.holdings.map { h -> known[h.sym]?.copy(weight = h.weight) ?: h }
-            e.copy(parent = CUSTOM_PARENT, sector = p.name, holdings = hs, fund = weighted(hs) { it.fund })
+            val btc = if (p.sym == BITCOIN_FUND) rows.firstOrNull { it.sym == BITCOIN } else null
+            e.copy(
+                parent = CUSTOM_PARENT, sector = p.name, holdings = hs, fund = weighted(hs) { it.fund },
+                valScore = btc?.valScore, factors = btc?.factors.orEmpty()
+            )
         } else {
             var sector = ""
             val st = stock(p.sym, p.name, 0.0) { sector = it }
@@ -1198,7 +1211,7 @@ private fun FactorCard(f: Factor) {
             Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(f.hint, fontSize = 11.sp, color = F_MUTED)
         }
-        ScoreChip(f.score)
+        if (f.weight > 0) ScoreChip(f.score)
     }
 }
 
@@ -1473,9 +1486,9 @@ private fun FundList(
                     "พื้นฐานเน้นกำไรโตต่อเนื่อง: ความสม่ำเสมอราว 8 ปี 35% การเติบโตต่อปีที่ไม่พึ่งปีล่าสุด 25% อัตรากำไรสุทธิที่ไม่ลด 20% ROE 10% หนี้ 10% (ประวัติสั้นได้ไม่เกิน 50) · หนี้: ธนาคารและประกันดูทุนต่อสินทรัพย์ บริษัทที่ทุนติดลบจากการซื้อหุ้นคืนดูหนี้สุทธิต่อกำไรเงินสด (EBITDA) · " +
                     "ป้าย ถูก/กลาง/แพง ดูจากความถูกแพงอย่างเดียว โดยเทียบแต่ละกลุ่มกับอดีต 5 และ 10 ปีของตัวเอง ไม่เทียบข้ามกลุ่ม (50 = ระดับปกติ) " +
                     "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ล่วงหน้า " +
-                    "หุ้นในกอง: เทียบอดีตตัวเอง 70% เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield เทียบอดีต และดอกเบี้ยแท้จริง · " +
+                    "หุ้นในกอง: เทียบอดีตตัวเอง 70% เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 (มองระยะ 10 ปี) ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield หลังหักเงินเฟ้อระยะยาว และส่วนที่ได้เกินดอกเบี้ย 3 เดือน เทียบตั้งแต่ปี 1985 · ทั้งสามกลุ่มนับคะแนนแค่ครึ่งเดียวจาก 50 · " +
                     "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: ถ้าอยู่ในข้อมูลหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) เป็นค่าประมาณ · " +
-                    "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · หุ้นที่ขาดทุนหรือข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · ถูก ⚠ = ราคาถูกแต่พื้นฐานต่ำกว่า 45 · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ และ BLS (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
+                    "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · หุ้นที่ขาดทุนหรือข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · ถูก ⚠ = ราคาถูกแต่พื้นฐานต่ำกว่า 45 · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ BLS และ Coin Metrics (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
         }
@@ -1589,6 +1602,10 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             }
             if (r.other) {
                 SectionHead("ตัวชี้วัดความถูกแพง", "น้ำหนักในคะแนนรวม")
+                Text(
+                    "บอกแค่ว่าสูงหรือต่ำกว่าอดีต ไม่ใช่สัญญาณซื้อขาย · คะแนนรวมนับแต่ละตัววัดแค่ครึ่งเดียวจาก 50 เพราะทำนายได้ไม่แน่นอน",
+                    fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 8.dp)
+                )
                 r.factors.forEach { FactorCard(it) }
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
@@ -1596,11 +1613,11 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(emaLabel(weekly, r.emaDistW != null) + " · 15%", fontSize = 13.sp, color = F_MUTED)
+                        Text(emaLabel(weekly, r.emaDistW != null) + (if (r.countsEma()) " · 15%" else ""), fontSize = 13.sp, color = F_MUTED)
                         Text(fPct(r.distFor(weekly)), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                        Text("ต่ำกว่าเส้น = ถูกเชิงเทคนิค", fontSize = 11.sp, color = F_MUTED)
+                        Text(if (r.countsEma()) "ต่ำกว่าเส้น = ถูกเชิงเทคนิค" else "ดูประกอบ ไม่คิดคะแนน เพราะซ้ำกับเส้น 200 สัปดาห์", fontSize = 11.sp, color = F_MUTED)
                     }
-                    ScoreChip(FundScore.emaScore(r.distFor(weekly), wUsed))
+                    if (r.countsEma()) ScoreChip(FundScore.emaScore(r.distFor(weekly), wUsed))
                 }
                 MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) })
             } else {

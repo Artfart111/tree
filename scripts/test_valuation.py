@@ -85,4 +85,12 @@ own = va.stock_valuation(one, None, NOW)
 near(va.stock_valuation(one, 10, NOW), 0.7 * own, 0.01)          # twice its industry's P/E: no peer points
 near(va.stock_valuation(one, 40, NOW), 0.7 * own + 30, 0.01)     # half its industry's P/E: all of them
 assert va.stock_valuation({"ey": va.ey_series(px[-60:], q)}, 40, NOW) is None  # peers alone never make a label
+# Bonds: the yield left after slow-moving inflation
+flat = va.inflation_trend({(y, m): 100 * 1.02 ** (y - 1990 + m / 12) for y in range(1990, 2021) for m in range(1, 13)})
+near(flat(2021, 1), 2.0, 0.001)
+assert flat(1992, 1) is None  # too little history
+jump = va.inflation_trend({(y, m): 100 * 1.02 ** (y - 1990 + m / 12) * (1.05 if y == 2020 else 1) for y in range(1990, 2021) for m in range(1, 13)})
+assert 2.3 < jump(2021, 1) < 3.2, jump(2021, 1)  # one bad year moves it a little, not by 5 points
+assert va.extra_yield_score([(i, i) for i in range(40)]) == 100 * 39 / 40 and va.extra_yield_score([(i, -i) for i in range(40)]) == 0
+assert va.extra_yield_score([]) is None
 print("all valuation tests passed")
