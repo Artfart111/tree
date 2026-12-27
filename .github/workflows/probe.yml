@@ -15,5 +15,4 @@ jobs:
       - run: pip install yfinance lxml
       - run: python scripts/test_valuation.py
       - run: python scripts/fund_scan.py
-      - uses: actions/upload-artifact@v4
-        with: { name: funds, path: funds.json }
+      - run: echo BEGIN64; gzip -c funds.json | base64 -w 200; echo END64

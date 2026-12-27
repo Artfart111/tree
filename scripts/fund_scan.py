@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import math
+import re
 import sys
 import time
 import urllib.request
@@ -183,6 +184,20 @@ def info(sym):
     return {}
 
 
+CASH_LINES = {"XTSLA", "VRTPX"}  # money-market and in-house fund lines inside ETFs, not stocks
+
+
+def fix_symbol(sym):
+    """Yahoo's fund lists carry some symbols its own price pages do not know. Same rules in Funds.kt."""
+    if re.fullmatch(r"\d{6}\.KQ", sym):      # Korean main-board stocks labelled as KOSDAQ
+        return sym[:-3] + ".KS"
+    if re.fullmatch(r"\d{5}", sym):          # Hong Kong without its suffix
+        return sym[1:] + ".HK" if sym[0] == "0" else sym + ".HK"
+    if re.fullmatch(r"[A-Z]{4}\d{1,2}", sym):  # Brazil without its suffix
+        return sym + ".SA"
+    return sym
+
+
 _STOCKS = {}
 
 
@@ -308,7 +323,8 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
             fd = yf.Ticker(sym).funds_data
             th = fd.top_holdings
             for s, row in list(th.iterrows())[:10]:
-                holdings.append(stock(str(s), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0))
+                if str(s) not in CASH_LINES:
+                    holdings.append(stock(fix_symbol(str(s)), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0))
             eh = fd.equity_holdings.iloc[:, 0]
             whole = va.whole_fund({"pe": num(eh.get("Price/Earnings")), "pb": num(eh.get("Price/Book")), "pcf": num(eh.get("Price/Cashflow"))})
         except Exception as ex:  # noqa: BLE001
