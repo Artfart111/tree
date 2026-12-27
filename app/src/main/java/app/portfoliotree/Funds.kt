@@ -164,7 +164,9 @@ data class StockRow(
     /** Cheap (100) … dear (0) from the cloud scan: half against its own past, half against the others in the fund. */
     val valScore: Double? = null,
     /** Several-year view of profits, e.g. "กำไรไม่ลด 7/8 ปี · โตสม่ำเสมอ +16%/ปี", and the debt yardstick that fits the business. */
-    val quality: String? = null, val debtLabel: String? = null, val debt: String? = null
+    val quality: String? = null, val debtLabel: String? = null, val debt: String? = null,
+    /** Lost money over the last year, so no P/E can call it cheap or dear. */
+    val loss: Boolean = false
 )
 
 data class EtfRow(
@@ -241,7 +243,7 @@ object FundStore {
                         h.optString("sym"), h.optString("name"), h.optDouble("weight", 0.0),
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
                         h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val"),
-                        h.sN("quality"), h.sN("debtLabel"), h.sN("debt")
+                        h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false)
                     )
                 }
                 EtfRow(
@@ -288,7 +290,7 @@ object FundStore {
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
                 j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
-                j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
+                j.put("loss", h.loss); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -616,7 +618,7 @@ fun EtfRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist e
 fun EtfRow.weeklyUsed(weekly: Boolean): Boolean = weekly && emaDistW != null
 /** Cheap/dear score. The user's own picks have no cloud history, so they use P/E against [EtfRow.peRef]. */
 fun EtfRow.valuation(): Double? = valScore ?: if (parent == CUSTOM_PARENT) FundScore.peScore(pe, peRef) else null
-fun StockRow.valuation(peRef: Double?): Double? = valScore ?: FundScore.peScore(pe, peRef)
+fun StockRow.valuation(peRef: Double?): Double? = if (loss) null else valScore ?: FundScore.peScore(pe, peRef)
 fun EtfRow.scoreFor(weekly: Boolean): Double? = when {
     parent == DIV_PARENT && factors.isNotEmpty() && !other -> {
         // Income fund on gold: valuation from gold's macro factors + EMA200 (75%), dividends 25%.
@@ -708,6 +710,8 @@ object FundScanner {
                 else { debt = String.format(Locale.US, "%.1f เท่า", net / ebitda); debtScore = ((5.0 - net / ebitda) / 4.0).coerceIn(0.0, 1.0) }
             }
             margin = fd.raw("profitMargins")
+            // Without a trailing P/E Yahoo only has a forecast one, which must not make a loss-maker look cheap.
+            if ((margin ?: 0.0) < 0) pe = null
             growth = fd.raw("earningsGrowth")
             val years = s.optJSONObject("incomeStatementHistory")?.optJSONArray("incomeStatementHistory")
             val list = (0 until (years?.length() ?: 0)).mapNotNull { years?.optJSONObject(it) }.reversed().filter { it.raw("netIncome") != null }
@@ -715,7 +719,7 @@ object FundScanner {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt)
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0)
     }
 
     private fun weighted(hs: List<StockRow>, f: (StockRow) -> Double?): Double? {
@@ -981,7 +985,8 @@ object FundScanner {
                         val o = oldStock[h.sym]
                         if (o == null) h else h.copy(
                             valScore = o.valScore, fund = o.fund ?: h.fund, quality = o.quality ?: h.quality,
-                            debtLabel = o.debtLabel ?: h.debtLabel, debt = o.debt ?: h.debt
+                            debtLabel = o.debtLabel ?: h.debtLabel, debt = o.debt ?: h.debt,
+                            loss = o.loss, pe = if (o.loss) null else h.pe
                         )
                     },
                     err = row.err ?: if (old == null && FUND_ALL.none { it.sym == row.sym && it.isProxy() }) NO_VALUATION else null
@@ -1117,8 +1122,9 @@ private fun ScoreChip(score: Double?) {
 
 /** Cheap / fair / dear from the valuation alone, without quality or trend. */
 @Composable
-private fun ValueTag(value: Double?) {
+private fun ValueTag(value: Double?, loss: Boolean = false) {
     val (text, bg, fg) = when {
+        loss -> Triple("ขาดทุน", F_ORANGE_BG, F_ORANGE)
         value == null -> Triple("ข้อมูลไม่พอ", F_GRAY_BG, F_GRAY)
         value >= FundScore.CHEAP -> Triple("ถูก", F_GREEN_BG, F_GREEN)
         value >= FundScore.DEAR -> Triple("กลาง", F_GRAY_BG, F_GRAY)
@@ -1131,8 +1137,8 @@ private fun ValueTag(value: Double?) {
 }
 
 @Composable
-private fun ScoreCol(score: Double?, value: Double?) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) { ScoreChip(score); ValueTag(value) }
+private fun ScoreCol(score: Double?, value: Double?, loss: Boolean = false) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) { ScoreChip(score); ValueTag(value, loss) }
 }
 
 @Composable
@@ -1198,13 +1204,13 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
                 Text(qualityWord(h.fund), fontSize = 12.sp, color = F_INK)
                 if (growth != null) Text("กำไรโต $growth", fontSize = 12.sp, color = F_INK)
             }
-            ScoreCol(h.scoreFor(weekly, peRef), h.valuation(peRef))
+            ScoreCol(h.scoreFor(weekly, peRef), h.valuation(peRef), h.loss)
             ChartBtn(h.sym, h.name)
         }
         if (open) Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(F_LINE))
             Text("ราคา", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
-            ExplainRow("P/E", h.pe?.let { fNum(it) }, "ราคากี่เท่าของกำไรต่อปี · กลางในกอง " + fNum(peRef))
+            ExplainRow("P/E", if (h.loss) "ไม่มี" else h.pe?.let { fNum(it) }, if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else "ราคากี่เท่าของกำไรต่อปี · กลางในกอง " + fNum(peRef))
             ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล")
             Text("กำไร", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
             ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ")

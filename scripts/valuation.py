@@ -247,6 +247,14 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
     return val, parts, PEAK_NOTE if peak else None
 
 
+def losing_money(h, val):
+    """True when the last year ended in a loss: a P/E then rests on hoped-for profits and cannot say cheap or dear."""
+    s = sorted(h["ey"].items()) if h.get("ey") else []
+    if s:
+        return s[-1][1][1] <= 0
+    return val is None and h.get("margin") is not None and h["margin"] < 0
+
+
 def stock_valuation(h, peers_pe, now):
     """One stock: half against its own past, half against the others in the same fund."""
     s = sorted(h["ey"].items()) if h.get("ey") else []

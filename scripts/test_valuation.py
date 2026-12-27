@@ -74,4 +74,8 @@ assert qa.debt("Banks - Regional", 5.0, 1, 1, None, 0.08)[:2] == ("ทุน/ส
 assert qa.debt("Restaurants", None, 50, 2, 16, None)[1] == "3.0 เท่า"       # negative book equity
 assert qa.debt("Travel Services", None, 5, 9, 16, None)[2] == 1.0
 assert qa.debt("Software", 0.5, 5, 9, 16, None)[0] == "หนี้/ทุน"
+lose = va.ey_series(px, q[:-4] + [(t, -0.5) for t, _ in q[-4:]], steady=True)
+assert va.losing_money({"ey": lose, "margin": 0.1}, None) and va.losing_money({"ey": {}, "margin": -0.1}, None)
+assert not va.losing_money({"ey": va.ey_series(px, q), "margin": -0.1}, 50)  # a write-down, but normal profit is fine
+assert not va.losing_money({"ey": {}, "margin": None}, None)
 print("all valuation tests passed")

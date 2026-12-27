@@ -370,6 +370,9 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     peers = median([1 / max(h["ey"].items())[1][1] for h in holdings if h["ey"] and max(h["ey"].items())[1][1] > 0.004])
     for h in holdings:
         h["val"] = va.stock_valuation(h, peers, now)
+        h["loss"] = va.losing_money(h, h["val"])
+        if h["loss"]:
+            h["val"] = h["pe"] = None  # Yahoo's P/E here is a forecast one
         h["score"] = total(h["val"], h)
     val, parts, warn = None, [], None
     if not other and not kind.startswith("proxy:"):
