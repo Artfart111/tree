@@ -2,6 +2,7 @@ name: Valuation test
 on:
   push:
     branches: [feature/valuation-v2]
+    paths: ['scripts/**']
 permissions:
   contents: read
 jobs:

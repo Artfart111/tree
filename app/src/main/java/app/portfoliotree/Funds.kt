@@ -160,7 +160,9 @@ data class StockRow(
     val price: Double?, val target: Double?, val upside: Double?,
     val emaDist: Double?, val pe: Double?, val roe: Double?, val score: Double?,
     val de: Double? = null, val margin: Double? = null, val growth: Double? = null, val fund: Double? = null,
-    val emaDistW: Double? = null
+    val emaDistW: Double? = null,
+    /** Cheap (100) … dear (0) from the cloud scan: half against its own past, half against the others in the fund. */
+    val valScore: Double? = null
 )
 
 data class EtfRow(
@@ -176,13 +178,15 @@ data class EtfRow(
     val parent: String = "",
     val emaW: Double? = null, val emaDistW: Double? = null,
     /** Dividend group only: real 12-month yield, 5-year dividend growth, years paid out of the last 5. */
-    val dyld: Double? = null, val dgrow: Double? = null, val dyears: Double? = null
+    val dyld: Double? = null, val dgrow: Double? = null, val dyears: Double? = null,
+    /** Cheap (100) … dear (0) against the fund's own past, and the measures behind it (scripts/valuation.py). */
+    val valScore: Double? = null, val valParts: List<Factor> = emptyList()
 )
 
 data class FundScan(val rows: List<EtfRow>, val at: Long)
 
 internal fun FundScan?.needsRefresh(): Boolean =
-    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND } || rows.none { it.sym == "VYMI" }
+    this == null || System.currentTimeMillis() - at > 6 * 3_600_000L || rows.none { it.sym == MALAYSIA_FUND } || rows.none { it.sym == SET50_FUND } || rows.none { it.sym == "VYMI" } || rows.none { it.valScore != null }
 
 private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
@@ -204,6 +208,19 @@ object FundStore {
 
     fun saveRaw(c: Context, raw: String) { prefs(c).edit().putString("scan", raw).apply() }
 
+    private fun factorsOf(fa: JSONArray?): List<Factor> = (0 until (fa?.length() ?: 0)).map { k ->
+        val f = fa!!.getJSONObject(k)
+        Factor(f.optString("label"), f.optString("value"), f.dN("score"), f.optDouble("weight", 0.0), f.optString("hint"))
+    }
+
+    private fun toJson(fs: List<Factor>): JSONArray = JSONArray().also { fa ->
+        fs.forEach { f ->
+            val j = JSONObject()
+            j.put("label", f.label); j.put("value", f.value); j.putN("score", f.score); j.put("weight", f.weight); j.put("hint", f.hint)
+            fa.put(j)
+        }
+    }
+
     fun parse(raw: String): FundScan? = try {
         run {
             val o = JSONObject(raw)
@@ -216,7 +233,7 @@ object FundStore {
                     StockRow(
                         h.optString("sym"), h.optString("name"), h.optDouble("weight", 0.0),
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
-                        h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW")
+                        h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val")
                     )
                 }
                 EtfRow(
@@ -225,27 +242,14 @@ object FundStore {
                     r.dN("pe"), r.dN("roe"), r.dN("yld"), r.dN("expense"), r.dN("score"), hs, r.sN("err"),
                     r.optBoolean("other", false),
                     r.dN("de"), r.dN("margin"), r.dN("growth"), r.dN("fund"), r.dN("peRef"),
-                    (r.optJSONArray("factors") ?: JSONArray()).let { fa ->
-                        (0 until fa.length()).map { k ->
-                            val f = fa.getJSONObject(k)
-                            Factor(f.optString("label"), f.optString("value"), f.dN("score"), f.optDouble("weight", 0.0), f.optString("hint"))
-                        }
-                    },
+                    factorsOf(r.optJSONArray("factors")),
                     r.optBoolean("intl", false),
                     r.optString("parent", ""),
-                    r.dN("emaW"), r.dN("emaDistW"), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears")
+                    r.dN("emaW"), r.dN("emaDistW"), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
+                    r.dN("val"), factorsOf(r.optJSONArray("valParts"))
                 )
             }
-            val current = if (rows.any { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }) {
-                val eligible = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }
-                val ref = FundScore.median(eligible.filter { it.parent == "VWO" }.mapNotNull { it.pe })
-                eligible.map { row ->
-                    if (row.parent == "VWO") {
-                        val score = if (row.price == null) null else FundScore.total(FundScore.peScore(row.pe, ref), row.emaDist, row.fund)
-                        row.copy(peRef = ref, score = score)
-                    } else row
-                }
-            } else rows
+            val current = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }
             FundScan(current, o.optLong("at", 0L))
         }
     } catch (e: Exception) {
@@ -261,13 +265,8 @@ object FundStore {
             o.putN("pe", r.pe); o.putN("roe", r.roe); o.putN("yld", r.yld); o.putN("expense", r.expense)
             o.putN("score", r.score); o.putN("err", r.err); o.put("other", r.other)
             o.putN("de", r.de); o.putN("margin", r.margin); o.putN("growth", r.growth); o.putN("fund", r.fund); o.putN("peRef", r.peRef)
-            val fa = JSONArray()
-            r.factors.forEach { f ->
-                val j = JSONObject()
-                j.put("label", f.label); j.put("value", f.value); j.putN("score", f.score); j.put("weight", f.weight); j.put("hint", f.hint)
-                fa.put(j)
-            }
-            o.put("factors", fa)
+            o.put("factors", toJson(r.factors))
+            o.putN("val", r.valScore); o.put("valParts", toJson(r.valParts))
             o.put("intl", r.intl)
             o.put("parent", r.parent)
             o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW)
@@ -278,7 +277,7 @@ object FundStore {
                 j.put("sym", h.sym); j.put("name", h.name); j.put("weight", h.weight)
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
-                j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW)
+                j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -484,50 +483,19 @@ object Fred {
 
 }
 
-/** Market-wide numbers used to judge bonds, gold and bitcoin. Any of them may be missing. */
-data class Macro(
-    val y10: Double?, val y10Avg: Double?,
-    val real: Double?,
-    val dxy: Double?, val dxyAvg: Double?,
-    val btc: Double?, val btc200w: Double?, val btcHigh: Double?,
-    val errors: Map<String, String> = emptyMap()
-)
-
-object MacroData {
-    fun load(): Macro {
-        val errors = HashMap<String, String>()
-        fun <T> safe(name: String, f: () -> T): T? = try {
-            f()
-        } catch (e: Exception) {
-            errors[name] = e.message ?: e.javaClass.simpleName
-            null
-        }
-        // ^TNX is the 10-year Treasury yield; very old Yahoo data was quoted x10, so values above 20 are scaled down.
-        val tnx = safe("y10") { YF.series("^TNX", "5y", "1wk") }?.map { if (it > 20) it / 10 else it }
-        val from = java.time.LocalDate.now().minusDays(45).toString()
-        // FRED is sometimes slow: try twice before giving up.
-        val real = (safe("real") { Fred.series("DFII10", from) } ?: safe("real") { Fred.series("DFII10", from) })?.lastOrNull()
-        val dxy = safe("dxy") { YF.series("DX-Y.NYB", "5y", "1wk") }
-        // "max" makes Yahoo switch to monthly bars, so ask for 10 years of weekly bars (about 520 weeks).
-        val btc = safe("btc") { YF.series("BTC-USD", "10y", "1wk") }
-        return Macro(
-            tnx?.lastOrNull(), tnx?.takeIf { it.isNotEmpty() }?.average(),
-            real,
-            dxy?.lastOrNull(), dxy?.takeIf { it.isNotEmpty() }?.average(),
-            btc?.lastOrNull(), btc?.takeIf { it.size >= 200 }?.takeLast(200)?.average(), btc?.maxOrNull(),
-            errors
-        )
-    }
-}
-
 // ---------------------------------------------------------------- scoring
 
 object FundScore {
-    const val W_PE = 0.35
-    const val W_FUND = 0.35
-    const val W_EMA = 0.3
-    /** Dividend group: P/E, fundamentals, EMA200 and dividends at 25% each. */
-    const val W_DIV_PART = 0.25
+    /** Cheap/dear 60%, quality 25%, trend 15%. Same numbers in scripts/fund_scan.py. */
+    const val W_VAL = 0.60
+    const val W_FUND = 0.25
+    const val W_EMA = 0.15
+    /** Dividend group: cheap/dear 45%, quality 20%, dividend record 20%, trend 15%. */
+    const val W_DIV_VAL = 0.45
+    const val W_DIV_PART = 0.20
+    /** Limits of the cheap / fair / dear label on the 0–100 valuation score. */
+    const val CHEAP = 60.0
+    const val DEAR = 40.0
 
     /** 200-day exponential moving average, seeded with the simple average of the first 200 closes. */
     fun ema200(c: List<Double>): Double? {
@@ -563,79 +531,21 @@ object FundScore {
 
     /**
      * Balance sheet and earnings quality, 0–100: the average of whichever parts are known.
-     * Debt/equity 0 = 100, 2x or more = 0; net margin 0% or less = 0, 25% or more = 100;
-     * earnings growth −10% or worse = 0, +25% or more = 100; ROE 0% or less = 0, 25% or more = 100.
+     * Debt/equity 0 = 100, 2x or more = 0; net margin 0% or less = 0, 40% or more = 100;
+     * earnings growth −20% or worse = 0, +50% or more = 100; ROE 0% or less = 0, 40% or more = 100.
+     * Debt/equity is left out (null) for banks and insurers, whose business is borrowing.
      */
     fun fundScore(de: Double?, margin: Double?, growth: Double?, roe: Double?): Double? {
         val parts = listOfNotNull(
             de?.let { clamp01((2.0 - it) / 2.0) },
-            margin?.let { clamp01(it / 0.25) },
-            growth?.let { clamp01((it + 0.10) / 0.35) },
-            roe?.let { clamp01(it / 0.25) }
+            margin?.let { clamp01(it / 0.40) },
+            growth?.let { clamp01((it + 0.20) / 0.70) },
+            roe?.let { clamp01(it / 0.40) }
         )
         return if (parts.isEmpty()) null else parts.average() * 100
     }
 
-    private fun pctTxt(x: Double?) = x?.let { String.format(Locale.US, "%.2f%%", it) } ?: "–"
-
-    /** Score parts for bitcoin, gold and bonds (EMA200 is added separately at 30%). */
-    fun factors(kind: String, m: Macro): List<Factor> = rawFactors(kind, m).map { f ->
-        if (f.score != null) f else {
-            val key = when {
-                f.label.contains("Yield 10") -> "y10"
-                f.label.contains("แท้จริง") -> "real"
-                f.label.contains("ดอลลาร์") -> "dxy"
-                else -> "btc"
-            }
-            f.copy(hint = f.hint + " · ดึงไม่สำเร็จ: " + (m.errors[key] ?: "ข้อมูลไม่พอ"))
-        }
-    }
-
-    private fun rawFactors(kind: String, m: Macro): List<Factor> {
-        val realGold = m.real?.let { clamp01((2.5 - it) / 2.5) * 100 }
-        return when (kind) {
-            "bond" -> listOf(
-                Factor(
-                    "Yield 10 ปี เทียบค่าเฉลี่ย 5 ปี",
-                    pctTxt(m.y10) + " (เฉลี่ย " + pctTxt(m.y10Avg) + ")",
-                    if (m.y10 != null && m.y10Avg != null && m.y10Avg > 0) clamp01((m.y10 / m.y10Avg - 0.8) / 0.4) * 100 else null,
-                    0.5, "yield สูงกว่าค่าเฉลี่ย = ราคาพันธบัตรถูก"
-                ),
-                Factor(
-                    "ดอกเบี้ยแท้จริง 10 ปี (หักเงินเฟ้อ)", pctTxt(m.real),
-                    m.real?.let { clamp01(it / 2.5) * 100 }, 0.2, "ยิ่งสูงยิ่งคุ้มที่จะถือ (2.5% ขึ้นไป = เต็ม)"
-                )
-            )
-            "gold" -> listOf(
-                Factor("ดอกเบี้ยแท้จริง 10 ปี (TIPS)", pctTxt(m.real), realGold, 0.4, "ต่ำ = หนุนทองคำ (0% หรือต่ำกว่า = เต็ม)"),
-                Factor(
-                    "ดัชนีดอลลาร์เทียบค่าเฉลี่ย 5 ปี",
-                    (m.dxy?.let { String.format(Locale.US, "%.1f", it) } ?: "–") + " (เฉลี่ย " + (m.dxyAvg?.let { String.format(Locale.US, "%.1f", it) } ?: "–") + ")",
-                    if (m.dxy != null && m.dxyAvg != null && m.dxyAvg > 0) clamp01((1.1 - m.dxy / m.dxyAvg) / 0.2) * 100 else null,
-                    0.3, "ดอลลาร์อ่อนกว่าค่าเฉลี่ย = หนุนทองคำ"
-                )
-            )
-            "btc" -> {
-                val mult = if (m.btc != null && m.btc200w != null && m.btc200w > 0) m.btc / m.btc200w else null
-                val dd = if (m.btc != null && m.btcHigh != null && m.btcHigh > 0) m.btc / m.btcHigh - 1 else null
-                listOf(
-                    Factor(
-                        "ราคาเทียบเส้นเฉลี่ย 200 สัปดาห์",
-                        mult?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "–",
-                        mult?.let { clamp01((3.0 - it) / 2.0) * 100 }, 0.5, "1 เท่าหรือต่ำกว่า = ถูกมากในอดีต · 3 เท่าขึ้นไป = แพง"
-                    ),
-                    Factor(
-                        "ห่างจากจุดสูงสุดเดิม",
-                        dd?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "–",
-                        dd?.let { clamp01(-it / 0.6) * 100 }, 0.2, "ลงจากยอด 60% ขึ้นไป = เต็ม"
-                    )
-                )
-            }
-            else -> emptyList()
-        }
-    }
-
-    /** Factors plus EMA200 at 30%; missing parts are left out and the rest re-weighted. */
+    /** Factors plus EMA200 at 15%; missing parts are left out and the rest re-weighted. */
     fun otherTotal(fs: List<Factor>, dist: Double?, weekly: Boolean = false): Double? {
         val parts = fs.mapNotNull { f -> f.score?.let { Pair(it, f.weight) } } +
             listOfNotNull(emaScore(dist, weekly)?.let { Pair(it, W_EMA) })
@@ -653,19 +563,20 @@ object FundScore {
         return if (parts.isEmpty()) null else parts.average() * 100
     }
 
-    fun totalDiv(pe: Double?, dist: Double?, fund: Double?, div: Double?, weekly: Boolean = false): Double? {
+    fun totalDiv(value: Double?, dist: Double?, fund: Double?, div: Double?, weekly: Boolean = false): Double? {
         val parts = listOfNotNull(
-            pe?.let { Pair(it, W_DIV_PART) }, fund?.let { Pair(it, W_DIV_PART) },
-            emaScore(dist, weekly)?.let { Pair(it, W_DIV_PART) }, div?.let { Pair(it, W_DIV_PART) }
+            value?.let { Pair(it, W_DIV_VAL) }, fund?.let { Pair(it, W_DIV_PART) },
+            emaScore(dist, weekly)?.let { Pair(it, W_EMA) }, div?.let { Pair(it, W_DIV_PART) }
         )
         val w = parts.sumOf { it.second }
         return if (w <= 0) null else parts.sumOf { it.first * it.second } / w
     }
 
-    /** P/E vs group 35% + fundamentals 35% + EMA200 30%; missing parts are left out and the rest re-weighted. */
-    fun total(pe: Double?, dist: Double?, fund: Double?, weekly: Boolean = false): Double? {
+    /** Cheap/dear 60% + quality 25% + EMA200 15%. Without a valuation there is no score: quality and trend cannot say cheap or dear. */
+    fun total(value: Double?, dist: Double?, fund: Double?, weekly: Boolean = false): Double? {
+        if (value == null) return null
         val parts = listOfNotNull(
-            pe?.let { Pair(it, W_PE) },
+            Pair(value, W_VAL),
             fund?.let { Pair(it, W_FUND) },
             emaScore(dist, weekly)?.let { Pair(it, W_EMA) }
         )
@@ -677,6 +588,9 @@ object FundScore {
 /** EMA200 distance for the chosen time frame; weekly falls back to daily when there are fewer than 200 weekly bars. */
 fun EtfRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist else emaDist
 fun EtfRow.weeklyUsed(weekly: Boolean): Boolean = weekly && emaDistW != null
+/** Cheap/dear score. The user's own picks have no cloud history, so they use P/E against [EtfRow.peRef]. */
+fun EtfRow.valuation(): Double? = valScore ?: if (parent == CUSTOM_PARENT) FundScore.peScore(pe, peRef) else null
+fun StockRow.valuation(peRef: Double?): Double? = valScore ?: FundScore.peScore(pe, peRef)
 fun EtfRow.scoreFor(weekly: Boolean): Double? = when {
     parent == DIV_PARENT && factors.isNotEmpty() && !other -> {
         // Income fund on gold: valuation from gold's macro factors + EMA200 (75%), dividends 25%.
@@ -684,16 +598,16 @@ fun EtfRow.scoreFor(weekly: Boolean): Double? = when {
         val d = FundScore.divScore(dyld, dgrow, dyears)
         if (v == null) d else if (d == null) v else v * 0.75 + d * 0.25
     }
-    other -> FundScore.otherTotal(factors, distFor(weekly), weeklyUsed(weekly))
-    price == null -> null
+    other -> if (valScore == null) null else FundScore.otherTotal(factors, distFor(weekly), weeklyUsed(weekly))
+    price == null || valuation() == null -> null
     dyld != null || dgrow != null -> FundScore.totalDiv(
-        FundScore.peScore(pe, peRef), distFor(weekly), fund, FundScore.divScore(dyld, dgrow, dyears), weeklyUsed(weekly)
+        valuation(), distFor(weekly), fund, FundScore.divScore(dyld, dgrow, dyears), weeklyUsed(weekly)
     )
-    else -> FundScore.total(FundScore.peScore(pe, peRef), distFor(weekly), fund, weeklyUsed(weekly))
+    else -> FundScore.total(valuation(), distFor(weekly), fund, weeklyUsed(weekly))
 }
 fun StockRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist else emaDist
 fun StockRow.scoreFor(weekly: Boolean, peRef: Double?): Double? =
-    FundScore.total(FundScore.peScore(pe, peRef), distFor(weekly), fund, weekly && emaDistW != null)
+    FundScore.total(valuation(peRef), distFor(weekly), fund, weekly && emaDistW != null)
 fun emaLabel(weekly: Boolean, hasWeekly: Boolean): String = when {
     !weekly -> "EMA200 วัน"
     hasWeekly -> "EMA200 สัปดาห์"
@@ -705,7 +619,17 @@ fun emaLabel(weekly: Boolean, hasWeekly: Boolean): String = when {
 object FundScanner {
     private const val PAUSE = 150L
 
-    private suspend fun stock(sym: String, name: String, weight: Double): StockRow {
+    private val CASH_LINES = setOf("XTSLA", "VRTPX")
+
+    /** Yahoo's fund lists carry some symbols its own price pages do not know. Same rules in scripts/fund_scan.py. */
+    private fun fixSymbol(s: String): String = when {
+        Regex("\\d{6}\\.KQ").matches(s) -> s.dropLast(3) + ".KS"
+        Regex("\\d{5}").matches(s) -> s.removePrefix("0") + ".HK"
+        Regex("[A-Z]{4}\\d{1,2}").matches(s) -> "$s.SA"
+        else -> s
+    }
+
+    private suspend fun stock(sym: String, name: String, weight: Double, onSector: (String) -> Unit = {}): StockRow {
         var price: Double? = null
         var dist: Double? = null
         try {
@@ -729,14 +653,16 @@ object FundScanner {
         var margin: Double? = null
         var growth: Double? = null
         try {
-            val s = YF.summary(sym, "financialData,summaryDetail")
+            val s = YF.summary(sym, "financialData,summaryDetail,assetProfile")
             val fd = s.optJSONObject("financialData")
             val sd = s.optJSONObject("summaryDetail")
             target = fd.raw("targetMeanPrice")?.takeIf { it > 0 }
             if (price == null) price = fd.raw("currentPrice")
             pe = sd.raw("trailingPE") ?: sd.raw("forwardPE")
             roe = fd.raw("returnOnEquity")
-            de = fd.raw("debtToEquity")?.let { it / 100.0 }
+            val sector = s.optJSONObject("assetProfile")?.optString("sector").orEmpty()
+            onSector(sector)
+            de = fd.raw("debtToEquity")?.let { it / 100.0 }?.takeIf { sector != "Financial Services" }
             margin = fd.raw("profitMargins")
             growth = fd.raw("earningsGrowth")
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
@@ -756,6 +682,8 @@ object FundScanner {
         }
         return if (sw > 0) sv / sw else null
     }
+
+    private const val NO_VALUATION = "ข้อมูลไม่พอสำหรับบอกว่าถูกหรือแพง"
 
     /** Fund P/E as a weighted harmonic mean (how index providers do it), so one huge P/E cannot dominate. */
     private fun peAgg(hs: List<StockRow>): Double? {
@@ -800,8 +728,8 @@ object FundScanner {
                 delay(PAUSE)
                 for (i in 0 until minOf(10, arr.length())) {
                     val h = arr.getJSONObject(i)
-                    val sym = h.optString("symbol")
-                    if (sym.isBlank()) continue
+                    val sym = fixSymbol(h.optString("symbol"))
+                    if (sym.isBlank() || sym in CASH_LINES) continue
                     holdings.add(stock(sym, h.optString("holdingName").ifBlank { sym }, h.raw("holdingPercent") ?: 0.0))
                 }
             }
@@ -810,13 +738,12 @@ object FundScanner {
         val fund = weighted(holdings) { it.fund }
         val ref = FundScore.median(holdings.mapNotNull { it.pe })
         val sorted = holdings
-            .map { it.copy(score = FundScore.total(FundScore.peScore(it.pe, ref), it.emaDist, it.fund)) }
+            .map { it.copy(score = it.scoreFor(false, ref)) }
             .sortedByDescending { it.score ?: -1.0 }
         return EtfRow(
             s.sym, s.alt, s.sector, price, ema, dist, up,
             peAgg(holdings), weighted(holdings) { it.roe }, yld, expense,
-            FundScore.total(null, dist, fund), sorted,
-            if (holdings.isEmpty() && !s.other && !s.isProxy()) "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" else null,
+            null, sorted, null,
             s.other,
             weighted(holdings) { it.de }, weighted(holdings) { it.margin }, weighted(holdings) { it.growth }, fund
         ).copy(emaW = emaW, emaDistW = distW).let { row ->
@@ -851,10 +778,10 @@ object FundScanner {
         return rows.map { row ->
             val kind = FUND_DIVIDEND.firstOrNull { it.sym == row.sym }?.kind.orEmpty()
             val src = if (kind.startsWith("proxy:")) by[kind.removePrefix("proxy:")] else null
-            if (src == null || src.score == null || row.price == null) row else row.copy(
+            if (src == null || src.valScore == null || row.price == null) row else row.copy(
                 pe = src.pe, peRef = src.peRef, fund = src.fund, roe = src.roe, de = src.de, margin = src.margin, growth = src.growth,
                 ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW,
-                factors = src.factors, score = src.score
+                factors = src.factors, score = src.score, valScore = src.valScore, valParts = src.valParts, err = src.err
             )
         }
     }
@@ -895,18 +822,29 @@ object FundScanner {
         return err
     }
 
-    private suspend fun customRow(p: CustomPick, secRef: Double?): EtfRow {
+    private val SECTOR_FUND = mapOf(
+        "Technology" to "XLK", "Communication Services" to "XLC", "Consumer Cyclical" to "XLY", "Consumer Defensive" to "XLP",
+        "Energy" to "XLE", "Financial Services" to "XLF", "Healthcare" to "XLV", "Industrials" to "XLI",
+        "Basic Materials" to "XLB", "Real Estate" to "XLRE", "Utilities" to "XLU"
+    )
+
+    private suspend fun customRow(p: CustomPick, rows: List<EtfRow>): EtfRow {
+        val secRef = secRefOf(rows)
+        var ref = secRef
         val row = if (p.isEtf) {
             etf(SectorEtf(p.sym, "ETF", p.name, parent = CUSTOM_PARENT)).copy(parent = CUSTOM_PARENT, sector = p.name)
         } else {
-            val st = stock(p.sym, p.name, 0.0)
+            var sector = ""
+            val st = stock(p.sym, p.name, 0.0) { sector = it }
+            // Judge a stock against its own industry's fund, so a REIT is not measured with a tech yardstick.
+            ref = SECTOR_FUND[sector]?.let { f -> rows.firstOrNull { it.sym == f }?.pe } ?: secRef
             EtfRow(
                 p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, null, null, null,
                 emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else null,
                 de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW
             )
         }
-        return row.copy(peRef = secRef).let { it.copy(score = it.scoreFor(false)) }
+        return row.copy(peRef = ref).let { it.copy(score = it.scoreFor(false)) }
     }
 
     private fun secRefOf(rows: List<EtfRow>): Double? =
@@ -916,12 +854,11 @@ object FundScanner {
     suspend fun refreshCustom(c: Context, progress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val base = FundStore.load(c) ?: return@withContext
         val kept = base.rows.filter { it.parent != CUSTOM_PARENT }
-        val ref = secRefOf(kept)
         val out = ArrayList<EtfRow>()
         val picks = CustomStore.load(c)
         for ((i, p) in picks.withIndex()) {
             progress("กำลังดึง ${p.sym} ที่เลือกเอง (${i + 1}/${picks.size})")
-            out.add(try { customRow(p, ref) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            out.add(try { customRow(p, kept) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
             })
         }
@@ -934,7 +871,7 @@ object FundScanner {
         if (cur != "USD" && cur != "THB") return@withContext "${p.sym} ราคาเป็นสกุล ${cur.ifBlank { "ไม่ทราบ" }} เดโมรองรับแค่ USD และบาท"
         if (!CustomStore.add(c, p)) return@withContext if (CustomStore.load(c).size >= CUSTOM_MAX) "เลือกได้สูงสุด $CUSTOM_MAX ตัว" else "${p.sym} อยู่ในรายการแล้ว"
         val base = FundStore.load(c) ?: return@withContext null
-        val row = try { customRow(p, secRefOf(base.rows.filter { it.parent != CUSTOM_PARENT })) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+        val row = try { customRow(p, base.rows.filter { it.parent != CUSTOM_PARENT }) } catch (e: CancellationException) { throw e } catch (e: Exception) {
             EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
         }
         FundStore.save(c, FundScan(base.rows.filter { it.sym != p.sym || it.parent != CUSTOM_PARENT } + row, base.at))
@@ -978,17 +915,18 @@ object FundScanner {
             // Developed and emerging countries are judged against their own region's median P/E.
             val ctryRef = out.filter { it.parent.isNotEmpty() && it.parent != DIV_PARENT }.groupBy { it.alt }
                 .mapValues { (_, v) -> FundScore.median(v.mapNotNull { it.pe }) }
-            progress("กำลังดึงดอกเบี้ย ดอลลาร์ และบิตคอยน์")
-            val macro = MacroData.load()
-            val kinds = FUND_OTHERS.associate { it.sym to it.kind }
+            // Judging against 10 years of history is done in the cloud only. When the phone has to fetch prices itself,
+            // keep the last known valuation (it moves slowly) and refresh everything else around it.
+            val known = (FundStore.load(c)?.rows.orEmpty() + remote?.second?.rows.orEmpty()).filter { it.valScore != null }.associateBy { it.sym }
             val scored = out.map { row ->
-                if (row.other) {
-                    val fs = FundScore.factors(kinds[row.sym] ?: "", macro)
-                    row.copy(factors = fs, score = FundScore.otherTotal(fs, row.emaDist))
-                } else {
-                    val ref = if (row.parent.isNotEmpty() && row.parent != DIV_PARENT) ctryRef[row.alt] else secRef
-                    row.copy(peRef = ref).let { it.copy(score = it.scoreFor(false)) }
-                }
+                val old = known[row.sym]
+                val oldStock = old?.holdings.orEmpty().associateBy { it.sym }
+                val ref = if (row.parent.isNotEmpty() && row.parent != DIV_PARENT) ctryRef[row.alt] else secRef
+                row.copy(
+                    peRef = ref, valScore = old?.valScore, valParts = old?.valParts.orEmpty(), factors = old?.factors.orEmpty(),
+                    holdings = row.holdings.map { it.copy(valScore = oldStock[it.sym]?.valScore) },
+                    err = row.err ?: if (old == null && FUND_ALL.none { it.sym == row.sym && it.isProxy() }) NO_VALUATION else null
+                ).let { it.copy(score = it.scoreFor(false)) }
             }
             FundStore.save(c, FundScan(applyProxies(scored).sortedByDescending { it.score ?: -1.0 }, System.currentTimeMillis()))
             if (fails > 0) "บางกองดึงไม่สำเร็จ ($fails กอง)" else null
@@ -1023,6 +961,8 @@ private val F_MUTED = Color(0xFF4B5563)
 private val F_LINE = Color(0xFFE5E7EB)
 private val F_BLUE_BG = Color(0xFFDBE7FF)
 private val F_BLUE = Color(0xFF1E3A8A)
+private val F_GREEN_BG = Color(0xFFD9F2E3)
+private val F_GREEN = Color(0xFF14603A)
 private val F_ORANGE_BG = Color(0xFFFFE7D3)
 private val F_ORANGE = Color(0xFF8A3A06)
 private val F_GRAY_BG = Color(0xFFECEEF1)
@@ -1115,6 +1055,45 @@ private fun ScoreChip(score: Double?) {
         modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp)
     )
 }
+
+/** Cheap / fair / dear from the valuation alone, without quality or trend. */
+@Composable
+private fun ValueTag(value: Double?) {
+    val (text, bg, fg) = when {
+        value == null -> Triple("ข้อมูลไม่พอ", F_GRAY_BG, F_GRAY)
+        value >= FundScore.CHEAP -> Triple("ถูก", F_GREEN_BG, F_GREEN)
+        value >= FundScore.DEAR -> Triple("กลาง", F_GRAY_BG, F_GRAY)
+        else -> Triple("แพง", F_ORANGE_BG, F_ORANGE)
+    }
+    Text(
+        text, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
+        modifier = Modifier.padding(top = 3.dp).clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 8.dp, vertical = 2.dp)
+    )
+}
+
+@Composable
+private fun ScoreCol(score: Double?, value: Double?) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) { ScoreChip(score); ValueTag(value) }
+}
+
+@Composable
+private fun FactorCard(f: Factor) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(f.label + " · " + String.format(Locale.US, "%.0f%%", f.weight * 100), fontSize = 13.sp, color = F_MUTED)
+            Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
+            Text(f.hint, fontSize = 11.sp, color = F_MUTED)
+        }
+        ScoreChip(f.score)
+    }
+}
+
+/** First measure in words for the list rows, e.g. "P/E 17.2 (ปกติ 20.1)". */
+private fun EtfRow.valueLine(): String = valParts.firstOrNull()?.takeIf { it.score != null }?.let { "P/E " + it.value } ?: ("P/E " + fNum(pe))
 
 /** Section title that folds and unfolds its list when tapped. */
 @Composable
@@ -1209,6 +1188,7 @@ private fun FundList(
                             Spacer(Modifier.height(4.dp))
                             Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_BLUE)
+                            ValueTag(r.valuation())
                             Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                             Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 11.sp, color = F_MUTED)
                         }
@@ -1228,19 +1208,19 @@ private fun FundList(
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                         Text(
-                            emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · P/E " + fNum(r.pe) + " (กลาง " + fNum(r.peRef) + ")",
+                            emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · " + r.valueLine(),
                             fontSize = 12.sp, color = F_MUTED
                         )
                         Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund) + " · หนี้/ทุน " + (r.de?.let { String.format(Locale.US, "%.2f", it) } ?: "–"), fontSize = 12.sp, color = F_MUTED)
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
-                    ScoreChip(r.scoreFor(weekly))
+                    ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
                 }
             }
         }
         if (others.isNotEmpty()) {
-            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", "ดอกเบี้ย ดอลลาร์ เส้น 200 สัปดาห์ + EMA200", others.size, isOpen("other")) { toggle("other") } }
+            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", "เทียบกับอดีตของตัวเอง", others.size, isOpen("other")) { toggle("other") } }
             items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
                 val rank = others.indexOf(r) + 1
                 Row(
@@ -1255,13 +1235,13 @@ private fun FundList(
                         Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 12.sp, color = F_MUTED)
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
-                    ScoreChip(r.scoreFor(weekly))
+                    ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
                 }
             }
         }
         if (divRows.isNotEmpty()) {
-            item { FoldHead("ปันผล & Income", "P/E · พื้นฐาน · EMA200 · ปันผล อย่างละ 25%", divRows.size, isOpen("div")) { toggle("div") } }
+            item { FoldHead("ปันผล & Income", "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15", divRows.size, isOpen("div")) { toggle("div") } }
             items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
                 val rank = divRows.indexOf(r) + 1
                 Row(
@@ -1281,7 +1261,7 @@ private fun FundList(
                         )
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                     }
-                    ScoreChip(r.scoreFor(weekly))
+                    ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
                 }
             }
@@ -1307,18 +1287,19 @@ private fun FundList(
                     )
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                 }
-                ScoreChip(r.scoreFor(weekly))
+                ScoreCol(r.scoreFor(weekly), r.valuation())
                 ChartBtn(r.sym, r.sector)
                 TextButton(onClick = { FundScanner.removeCustom(ctx, r.sym); onCustomChanged() }) { Text("✕", color = F_MUTED) }
             }
         }
         item {
             Text(
-                "คะแนนรวม 0–100 = P/E เทียบค่ากลางของกลุ่ม 35% + พื้นฐานงบการเงิน (หนี้ต่อทุน อัตรากำไรสุทธิ การเติบโตของกำไร ROE) 35% + ระยะห่างจากเส้น EMA 200 วัน 30% " +
-                    "P/E และพื้นฐานของกองคือค่าเฉลี่ยถ่วงน้ำหนักหุ้นท็อป 10 ในกอง กองเทียบ P/E กับค่ากลางของ 11 อุตสาหกรรม หุ้นเทียบกับค่ากลางของหุ้นในกองเดียวกัน " +
-                    "บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ 50% + ห่างจากจุดสูงสุด 20% + EMA200 30% · ทองคำ: ดอกเบี้ยแท้จริง 40% + ดัชนีดอลลาร์ 30% + EMA200 30% " +
-                    "· พันธบัตร: yield 10 ปีเทียบค่าเฉลี่ย 5 ปี 50% + ดอกเบี้ยแท้จริง 20% + EMA200 30% (ดอกเบี้ยแท้จริงจาก FRED) " +
-                    "ปันผล & Income: P/E 25% + พื้นฐาน 25% + EMA200 25% + ปันผล (yield 12 เดือนจริง โตของปันผล 5 ปี จ่ายต่อเนื่อง) 25% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ (GLD) เพราะกองแบบ covered call มีค่า P/E/ราคาที่บิดเบือน · หุ้น/ETF ที่เลือกเอง: ใช้สูตรเดิม โดย P/E เทียบกับค่ากลางของ 11 อุตสาหกรรม · ราคาต่ำกว่าเส้น EMA200 มาก = ถูกเชิงเทคนิค ข้อมูลจาก Yahoo Finance (ฟรี ไม่เป็นทางการ อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
+                "คะแนนรวม 0–100 = ความถูกแพง 60% + พื้นฐานงบการเงิน (หนี้ต่อทุน อัตรากำไร การเติบโต ROE) 25% + ระยะห่างจากเส้น EMA200 15% · " +
+                    "ป้าย ถูก/กลาง/แพง ดูจากความถูกแพงอย่างเดียว โดยเทียบแต่ละกลุ่มกับอดีต 5 และ 10 ปีของตัวเอง ไม่เทียบข้ามกลุ่ม (50 = ระดับปกติ) " +
+                    "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ล่วงหน้า " +
+                    "หุ้นในกอง: เทียบอดีตตัวเองครึ่งหนึ่ง เทียบเพื่อนในกองครึ่งหนึ่ง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield เทียบอดีต และดอกเบี้ยแท้จริง · " +
+                    "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) · " +
+                    "ถ้าข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ และ BLS (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
         }
@@ -1415,6 +1396,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                 },
                 fontSize = 14.sp, color = F_MUTED
             )
+            ValueTag(r.valuation())
             Text("อันดับ $rank จาก $total · คะแนนรวม " + fScore(r.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_BLUE, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             if (r.err != null) Text(r.err, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(14.dp))
@@ -1429,27 +1411,14 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             }
             if (r.other) {
                 SectionHead("ตัวชี้วัดความถูกแพง", "น้ำหนักในคะแนนรวม")
-                r.factors.forEach { f ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(f.label + " · " + String.format(Locale.US, "%.0f%%", f.weight * 100), fontSize = 13.sp, color = F_MUTED)
-                            Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                            Text(f.hint, fontSize = 11.sp, color = F_MUTED)
-                        }
-                        ScoreChip(f.score)
-                    }
-                }
+                r.factors.forEach { FactorCard(it) }
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(emaLabel(weekly, r.emaDistW != null) + " · 30%", fontSize = 13.sp, color = F_MUTED)
+                        Text(emaLabel(weekly, r.emaDistW != null) + " · 15%", fontSize = 13.sp, color = F_MUTED)
                         Text(fPct(r.distFor(weekly)), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
                         Text("ต่ำกว่าเส้น = ถูกเชิงเทคนิค", fontSize = 11.sp, color = F_MUTED)
                     }
@@ -1457,10 +1426,14 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                 }
                 MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) })
             } else {
-                SectionHead("ตัวชี้วัด", "เฉลี่ยถ่วงน้ำหนักหุ้นท็อป 10")
-                MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent.isNotEmpty()) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), "ต่ำกว่านี้ = ถูกกว่า", it) })
+                if (r.valParts.isNotEmpty() || r.factors.isNotEmpty()) {
+                    SectionHead("ถูกหรือแพง เทียบอดีตของตัวเอง", "คะแนน " + fScore(r.valuation()) + "/100")
+                    (r.valParts.ifEmpty { r.factors }).forEach { FactorCard(it) }
+                }
+                SectionHead("ตัวชี้วัด", "P/E ทั้งกอง · ที่เหลือจากหุ้นท็อป 10")
+                MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ดูประกอบ ไม่คิดคะแนน", it) })
                 MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
-                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), "P/E 35 · พื้นฐาน 35 · EMA 30", it) })
+                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), if (r.parent == DIV_PARENT) "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15" else "ถูกแพง 60 · พื้นฐาน 25 · EMA 15", it) })
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
                 MetricRow({ Metric("หนี้ต่อทุน (D/E)", r.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "–", "ต่ำกว่า 1 เท่าถือว่าดี", it) }, { Metric("อัตรากำไรสุทธิ", fPlain(r.margin), "ยิ่งสูงยิ่งดี", it) })
                 MetricRow({ Metric("กำไรเติบโต", fPct(r.growth), "เทียบปีก่อน", it) }, { Metric("คะแนนพื้นฐาน", fScore(r.fund), "หนี้ กำไร การเติบโต ROE", it) })
@@ -1489,7 +1462,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                         fontSize = 12.sp, color = F_MUTED
                     )
                 }
-                ScoreChip(h.scoreFor(weekly, holdRef))
+                ScoreCol(h.scoreFor(weekly, holdRef), h.valuation(holdRef))
                 ChartBtn(h.sym, h.name)
             }
         }
@@ -1513,7 +1486,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
             Text(parent.sector, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(parent.sym + " · ทางเลือก " + parent.alt + " · คะแนนรวม " + fScore(parent.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_MUTED)
             Text(
-                emaLabel(weekly, parent.emaDistW != null) + " " + fPct(parent.distFor(weekly)) + " · P/E " + fNum(parent.pe) + " (สหรัฐฯ " + fNum(parent.peRef) + ")",
+                emaLabel(weekly, parent.emaDistW != null) + " " + fPct(parent.distFor(weekly)) + " · " + parent.valueLine(),
                 fontSize = 13.sp, color = F_MUTED
             )
             TextButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป 10 ของทั้งกอง " + parent.sym + " ›") }
@@ -1534,18 +1507,18 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                 Column(Modifier.weight(1f)) {
                     Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                     Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                    Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · P/E " + fNum(r.pe) + " (กลาง " + fNum(r.peRef) + ")", fontSize = 12.sp, color = F_MUTED)
+                    Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · " + r.valueLine(), fontSize = 12.sp, color = F_MUTED)
                     Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund), fontSize = 12.sp, color = F_MUTED)
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
                 }
-                ScoreChip(r.scoreFor(weekly))
+                ScoreCol(r.scoreFor(weekly), r.valuation())
                 ChartBtn(r.sym, r.sector)
             }
         }
         }
         item {
             Text(
-                "แต่ละประเทศใช้ ETF ของ iShares ตัวแทน คะแนนแบบเดียวกับกลุ่มอุตสาหกรรม แต่ P/E เทียบกับค่ากลางของประเทศในกลุ่มเดียวกัน " +
+                "แต่ละประเทศใช้ ETF ของ iShares ตัวแทน ความถูกแพงเทียบ P/E และปันผลกับอดีตของประเทศนั้นเอง " +
                     "หุ้นนอกสหรัฐฯ บางตัว Yahoo มีข้อมูลงบไม่ครบ ช่องที่ไม่มีข้อมูลจะเป็นขีด ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
