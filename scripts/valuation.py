@@ -250,8 +250,8 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
 def losing_money(h, val):
     """True when the last year ended in a loss: a P/E then rests on hoped-for profits and cannot say cheap or dear."""
     s = sorted(h["ey"].items()) if h.get("ey") else []
-    if s:
-        return s[-1][1][1] <= 0
+    if s and s[-1][1][1] <= 0:
+        return True
     return val is None and h.get("margin") is not None and h["margin"] < 0
 
 

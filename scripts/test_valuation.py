@@ -78,4 +78,6 @@ lose = va.ey_series(px, q[:-4] + [(t, -0.5) for t, _ in q[-4:]], steady=True)
 assert va.losing_money({"ey": lose, "margin": 0.1}, None) and va.losing_money({"ey": {}, "margin": -0.1}, None)
 assert not va.losing_money({"ey": va.ey_series(px, q), "margin": -0.1}, 50)  # a write-down, but normal profit is fine
 assert not va.losing_money({"ey": {}, "margin": None}, None)
+tiny = va.ey_series(px, [(t, 0.01) for t, _ in q], steady=True)
+assert va.losing_money({"ey": tiny, "margin": -0.04}, None) and not va.losing_money({"ey": tiny, "margin": 0.04}, None)
 print("all valuation tests passed")

@@ -238,10 +238,8 @@ private fun demoDivStocksPortfolio(mode: DemoMode, scan: FundScan?, weekly: Bool
     val reits = rows["VNQ"]?.holdings.orEmpty().map { it.sym }.toSet()
     val pool = sources.flatMap { rows[it]?.holdings.orEmpty() }
         .filter { it.sym.isNotBlank() && !it.sym.contains('.') }.distinctBy { it.sym }
-    val ref = FundScore.median(pool.filter { it.sym !in reits }.mapNotNull { it.pe })
-    val refReit = FundScore.median(pool.filter { it.sym in reits }.mapNotNull { it.pe })
     val scored = pool.mapNotNull { st ->
-        val sc = st.scoreFor(weekly, if (st.sym in reits) refReit ?: ref else ref)?.takeIf { it.isFinite() }
+        val sc = st.scoreFor(weekly)?.takeIf { it.isFinite() }
         sc?.let { st to it }
     }
     val picks = scored.filter { (st, sc) ->
@@ -343,9 +341,8 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                         .maxByOrNull { it.second }
                     if (bestCountry != null && bestCountry.first.sym == SET50_FUND) {
                         val srow = rows[SET50_FUND]
-                        val sref = FundScore.median(srow?.holdings.orEmpty().mapNotNull { it.pe })
                         val scoredSet = srow?.holdings.orEmpty().distinctBy { it.sym }
-                            .mapNotNull { st -> st.scoreFor(weekly, sref)?.takeIf { it.isFinite() }?.let { st to it } }
+                            .mapNotNull { st -> st.scoreFor(weekly)?.takeIf { it.isFinite() }?.let { st to it } }
                             .sortedByDescending { it.second }
                         val picks = scoredSet.filter { demoStockPasses(it.first, it.second) }.take(3)
                         if (picks.isNotEmpty()) {
@@ -365,10 +362,9 @@ internal fun demoPortfolio(mode: DemoMode, style: DemoStyle, scan: FundScan?, we
                         DemoHolding(symbol, sector, group, weight, score = row?.scoreFor(weekly))
                     }
                 } else {
-                    val ref = FundScore.median(row?.holdings.orEmpty().mapNotNull { it.pe })
                     val scored = row?.holdings.orEmpty().distinctBy { it.sym }
                         .mapNotNull { stock ->
-                            val score = stock.scoreFor(weekly, ref) ?: return@mapNotNull null
+                            val score = stock.scoreFor(weekly) ?: return@mapNotNull null
                             if (stock.sym.isBlank() || !score.isFinite()) null else stock to score
                         }
                         .sortedWith(compareByDescending<Pair<StockRow, Double>> { it.second }.thenBy { it.first.sym })
