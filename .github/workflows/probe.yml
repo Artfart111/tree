@@ -5,13 +5,15 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install yfinance lxml
-      - run: python scripts/probe.py
-      - run: cat probe.json
+      - run: python scripts/test_valuation.py
+      - run: python scripts/fund_scan.py
+      - uses: actions/upload-artifact@v4
+        with: { name: funds, path: funds.json }

@@ -3,6 +3,8 @@
 Runs on GitHub Actions every 12 hours; the app downloads the result so it opens with fresh data
 instead of scanning Yahoo Finance itself. Keep the formulas here in step with FundScore in Funds.kt.
 """
+import csv
+import io
 import json
 import math
 import sys
@@ -11,6 +13,8 @@ import urllib.request
 from datetime import date, timedelta
 
 import yfinance as yf
+
+import valuation as va
 
 SECTORS = [
     ("XLK", "VGT", "เทคโนโลยี"), ("XLC", "VOX", "สื่อสาร"), ("XLY", "VCR", "สินค้าฟุ่มเฟือย"),
@@ -38,7 +42,10 @@ OTHERS = [
 SET50_STOCKS = [x + ".BK" for x in "DELTA ADVANC GULF AOT PTT CPALL PTTEP KBANK".split()]  # 8 largest SET50 by market value (approximate)
 SET50_INDEX = ["^SET50.BK", "^SET.BK"]
 
-W_PE, W_FUND, W_EMA = 0.35, 0.35, 0.30
+# Cheap/expensive 60%, quality 25%, trend 15%. Dividend funds also count their dividend record.
+W_VAL, W_FUND, W_EMA = 0.60, 0.25, 0.15
+W_DIV = {"val": 0.45, "fund": 0.20, "div": 0.20, "ema": 0.15}
+NO_DATA = "ข้อมูลไม่พอสำหรับบอกว่าถูกหรือแพง"
 
 
 # Dividend & income group (after bitcoin/gold/bonds in the app). Not part of the 11-sector ranking.
@@ -86,43 +93,81 @@ def median(xs):
     return v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2
 
 
-def pe_score(pe, ref):
-    if pe is None or pe <= 0 or ref is None or ref <= 0:
+def ema_score(d, weekly=False):
+    if d is None:
         return None
-    return clamp01((1.4 - pe / ref) / 0.8) * 100
+    return clamp01((50 - d * 100) / 60) * 100 if weekly else clamp01((10 - d * 100) / 25) * 100
 
 
-def ema_score(d):
-    return None if d is None else clamp01((10 - d * 100) / 25) * 100
+def row_ema(r):
+    """Weekly EMA200 when it exists (the app's default), otherwise daily."""
+    w = r.get("emaDistW")
+    return ema_score(w, True) if w is not None else ema_score(r.get("emaDist"))
 
 
 def fund_score(de, margin, growth, roe):
     parts = [p for p in (
         None if de is None else clamp01((2.0 - de) / 2.0),
-        None if margin is None else clamp01(margin / 0.25),
-        None if growth is None else clamp01((growth + 0.10) / 0.35),
-        None if roe is None else clamp01(roe / 0.25),
+        None if margin is None else clamp01(margin / 0.40),
+        None if growth is None else clamp01((growth + 0.20) / 0.70),
+        None if roe is None else clamp01(roe / 0.40),
     ) if p is not None]
     return sum(parts) / len(parts) * 100 if parts else None
 
 
-def total(pe_s, dist, fund):
-    parts = [(v, w) for v, w in ((pe_s, W_PE), (fund, W_FUND), (ema_score(dist), W_EMA)) if v is not None]
-    w = sum(p[1] for p in parts)
-    return sum(v * w_ for v, w_ in parts) / w if w > 0 else None
+def mix(parts):
+    ok = [(v, w) for v, w in parts if v is not None]
+    w = sum(p[1] for p in ok)
+    return sum(v * w_ for v, w_ in ok) / w if w > 0 else None
 
 
-def closes(sym, period="2y", interval="1d"):
+def total(val, r):
+    """No valuation, no score: quality and trend alone cannot say cheap or expensive."""
+    return None if val is None else mix([(val, W_VAL), (r.get("fund"), W_FUND), (row_ema(r), W_EMA)])
+
+
+def div_score(r):
+    y, g, n = r.get("dyld"), r.get("dgrow"), r.get("dyears")
+    parts = [p for p in (None if y is None else clamp01(y / 0.05), None if g is None else clamp01((g + 0.05) / 0.15),
+                         None if n is None else clamp01(n / 5)) if p is not None]
+    return sum(parts) / len(parts) * 100 if parts else None
+
+
+def history(sym, period="2y", interval="1d"):
+    """[(epoch seconds, close)], oldest first."""
     for attempt in range(3):
         try:
-            h = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=False)
-            c = [num(v) for v in h["Close"].tolist()]
-            c = [v for v in c if v is not None]
+            h = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=False)["Close"]
+            c = [(t.timestamp(), num(v)) for t, v in h.items()]
+            c = [x for x in c if x[1] is not None]
             if c:
                 return c
         except Exception as e:  # noqa: BLE001
             print(f"  history {sym}: {e}", file=sys.stderr)
         time.sleep(2 * (attempt + 1))
+    return []
+
+
+def closes(sym, period="2y", interval="1d"):
+    return [v for _, v in history(sym, period, interval)]
+
+
+def reported_eps(sym):
+    """[(report time, EPS without one-off items)], oldest first, about 14 years."""
+    for attempt in range(2):
+        try:
+            q = yf.Ticker(sym).get_earnings_dates(limit=60)["Reported EPS"].dropna()
+            got = {}
+            for t, v in q.items():
+                got[t.timestamp()] = float(v)
+            out = []
+            for t in sorted(got):  # the same report is sometimes listed twice a few days apart
+                if not out or t - out[-1][0] > 20 * 86400:
+                    out.append((t, got[t]))
+            return out
+        except Exception as e:  # noqa: BLE001
+            print(f"  eps {sym}: {e}", file=sys.stderr)
+        time.sleep(2)
     return []
 
 
@@ -138,12 +183,23 @@ def info(sym):
     return {}
 
 
+_STOCKS = {}
+
+
 def stock(sym, name, weight):
+    """The same company sits in several funds, so fetch it once."""
+    if sym not in _STOCKS:
+        _STOCKS[sym] = fetch_stock(sym)
+    return {**_STOCKS[sym], "name": name or sym, "weight": weight}
+
+
+def fetch_stock(sym):
     c = closes(sym)
     price = c[-1] if c else None
     e = ema200(c)
     dist = price / e - 1 if price and e else None
-    wk = closes(sym, "10y", "1wk")
+    wpx = history(sym, "10y", "1wk")
+    wk = [v for _, v in wpx]
     ew = ema200(wk)
     dist_w = (price or wk[-1]) / ew - 1 if ew and (price or wk) else None
     i = info(sym)
@@ -154,11 +210,14 @@ def stock(sym, name, weight):
     pe = num(i.get("trailingPE")) or num(i.get("forwardPE"))
     roe = num(i.get("returnOnEquity"))
     de = num(i.get("debtToEquity"))
-    de = de / 100 if de is not None else None
+    # Banks and insurers borrow as their business, so debt/equity says nothing about them.
+    de = de / 100 if de is not None and i.get("sector") != "Financial Services" else None
     margin = num(i.get("profitMargins"))
     growth = num(i.get("earningsGrowth"))
     f = fund_score(de, margin, growth, roe)
-    return {"sym": sym, "name": name or sym, "weight": weight, "price": price, "target": target, "upside": up,
+    eps = reported_eps(sym)
+    return {"ey": va.ey_series(wpx, eps), "ey5": va.ey_series(wpx, eps, 5), "fpe": num(i.get("forwardPE")),
+            "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w}
 
 
@@ -187,6 +246,15 @@ def weighted(hs, key):
     return sv / sw if sw > 0 else None
 
 
+def dividends(sym):
+    try:
+        d = yf.Ticker(sym).dividends
+        return [] if d is None else [(t.timestamp(), float(v)) for t, v in d.items()]
+    except Exception as ex:  # noqa: BLE001
+        print(f"  dividends {sym}: {ex}", file=sys.stderr)
+        return []
+
+
 def div_stats(sym, price):
     """Real 12-month yield, 5-year growth of yearly dividends, years paid of the last 5 full years."""
     try:
@@ -209,7 +277,7 @@ def div_stats(sym, price):
         return None, None, None
 
 
-def etf(sym, alt, sector, other=False, intl=False, parent="", kind=""):
+def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     idx = sym
     if sym == "SET50":
         c = []
@@ -224,33 +292,47 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind=""):
     price = c[-1]
     e = ema200(c)
     dist = price / e - 1 if e else None
-    ema_w = ema200(closes(idx, "10y", "1wk"))
+    wpx = history(idx, "10y", "1wk")
+    ema_w = ema200([v for _, v in wpx])
     dist_w = price / ema_w - 1 if ema_w else None
     i = info(idx)
     yld = num(i.get("yield"))
     exp = num(i.get("netExpenseRatio"))
     exp = exp / 100 if exp is not None else None
-    holdings = []
+    holdings, whole = [], (None, None, None)
     if sym == "SET50":
         for s_ in SET50_STOCKS:
             holdings.append(stock(s_, s_.replace(".BK", ""), 0.0))
     elif not other and not kind.startswith("proxy:"):
         try:
-            th = yf.Ticker(sym).funds_data.top_holdings
+            fd = yf.Ticker(sym).funds_data
+            th = fd.top_holdings
             for s, row in list(th.iterrows())[:10]:
                 holdings.append(stock(str(s), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0))
+            eh = fd.equity_holdings.iloc[:, 0]
+            whole = va.whole_fund({"pe": num(eh.get("Price/Earnings")), "pb": num(eh.get("Price/Book")), "pcf": num(eh.get("Price/Cashflow"))})
         except Exception as ex:  # noqa: BLE001
             print(f"  holdings {sym}: {ex}", file=sys.stderr)
-    ref = median([h["pe"] for h in holdings])
+    now = time.time()
+    peers = median([1 / max(h["ey"].items())[1][1] for h in holdings if h["ey"] and max(h["ey"].items())[1][1] > 0.004])
     for h in holdings:
-        h["score"] = total(pe_score(h["pe"], ref), h["emaDist"], h["fund"])
+        h["val"] = va.stock_valuation(h, peers, now)
+        h["score"] = total(h["val"], h)
+    val, parts = None, []
+    if not other and not kind.startswith("proxy:"):
+        method = va.METHOD.get(sym) or (va.INTL if intl or parent in ("VEA", "VWO") else
+                                        va.INCOME if parent == DIV_PARENT and sym != "QQQ" else va.FORWARD)
+        val, parts = va.fund_valuation(method, holdings, wpx, dividends(sym) if sym != "SET50" else [], tnx, now)
+    for h in holdings:
+        for k in ("ey", "ey5", "fpe"):
+            h.pop(k, None)
     holdings.sort(key=lambda h: h["score"] if h["score"] is not None else -1, reverse=True)
     fund = weighted(holdings, "fund")
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
-        "upside": weighted(holdings, "upside"), "pe": pe_agg(holdings), "roe": weighted(holdings, "roe"),
-        "yld": yld, "expense": exp, "score": total(None, dist, fund), "holdings": holdings,
-        "err": "ดึงรายชื่อหุ้นในกองไม่ได้ คะแนนใช้ EMA200 อย่างเดียว" if not holdings and not other and not kind.startswith("proxy:") else None,
+        "upside": weighted(holdings, "upside"), "pe": whole[0] or pe_agg(holdings), "pb": whole[1], "pcf": whole[2], "val": val, "valParts": parts, "roe": weighted(holdings, "roe"),
+        "yld": yld, "expense": exp, "score": None, "holdings": holdings,
+        "err": NO_DATA if val is None and not other and not kind.startswith("proxy:") else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund, "peRef": None, "factors": [],
         "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
@@ -279,63 +361,126 @@ def fred(series_id):
     raise last_err
 
 
+def real_yields():
+    """Treasury's own inflation-adjusted yields {"5 YR": 2.7, "10 YR": ..., "30 YR": ...}; FRED (10-year only) as a backup."""
+    err = None
+    for y in (date.today().year, date.today().year - 1):
+        try:
+            u = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/"
+                 f"{y}/all?type=daily_treasury_real_yield_curve&field_tdr_date_value={y}&page&_format=csv")
+            text = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read().decode()
+            rows = list(csv.DictReader(io.StringIO(text)))
+            got = {k: num(v) for k, v in rows[0].items() if k.endswith("YR")} if rows else {}
+            if got.get("10 YR") is not None:
+                return got
+        except Exception as e:  # noqa: BLE001
+            err = e
+    print(f"  treasury real yields: {err}", file=sys.stderr)
+    return {"10 YR": fred("DFII10")}
+
+
+def cpi():
+    """US consumer prices by month {(year, month): index} since 2000 from BLS (10 years per request without a key)."""
+    out, y = {}, date.today().year
+    for a in range(2000, y + 1, 10):
+        u = f"https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0?startyear={a}&endyear={min(a + 9, y)}"
+        d = json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read())
+        for s in d["Results"]["series"]:
+            for r in s["data"]:
+                if r["period"] != "M13" and num(r["value"]) is not None:
+                    out[(int(r["year"]), int(r["period"][1:]))] = float(r["value"])
+    if not out:
+        raise RuntimeError("BLS ไม่มีข้อมูล")
+    return out
+
+
 def pct(x):
     return "–" if x is None else f"{x:.2f}%"
 
 
-def macro_factors(kind, m):
+def macro_factors(sym, kind, m):
+    """(factors, valuation score). Only true cheap/expensive factors feed the valuation; tailwinds count in the total alone."""
     def fail(key):
         return " · ดึงไม่สำเร็จ: " + m["err"].get(key, "ข้อมูลไม่พอ")
 
-    out = []
+    now, out, vals = time.time(), [], 1
     if kind == "bond":
-        s = clamp01((m["y10"] / m["y10avg"] - 0.8) / 0.4) * 100 if m["y10"] and m["y10avg"] else None
-        out.append(("Yield 10 ปี เทียบค่าเฉลี่ย 5 ปี", f"{pct(m['y10'])} (เฉลี่ย {pct(m['y10avg'])})", s, 0.5,
-                    "yield สูงกว่าค่าเฉลี่ย = ราคาพันธบัตรถูก" + ("" if s is not None else fail("y10"))))
-        s = None if m["real"] is None else clamp01(m["real"] / 2.5) * 100
-        out.append(("ดอกเบี้ยแท้จริง 10 ปี (หักเงินเฟ้อ)", pct(m["real"]), s, 0.2,
-                    "ยิ่งสูงยิ่งคุ้มที่จะถือ (2.5% ขึ้นไป = เต็ม)" + ("" if s is not None else fail("real"))))
+        key, name, real_key = ("y30", "30 ปี", "30 YR") if sym == "TLT" else ("y5", "5 ปี", "5 YR")
+        ser = m[key]
+        cur = ser[-1][1] if ser else None
+        s, avg = va.own_score(ser, cur, now, log=False, floor=0.3, high_is_cheap=True)
+        out.append(va.part(f"Yield {name} เทียบอดีต", f"{pct(cur)} (เฉลี่ย 5 ปี {pct(avg)})", s, 0.55,
+                           "yield สูงกว่าปกติ = ราคาพันธบัตรถูก" + ("" if s is not None else fail(key))))
+        rl = m["real"].get(real_key) or m["real"].get("10 YR")
+        s = None if rl is None else clamp01(rl / 3.5) * 100
+        out.append(va.part(f"ดอกเบี้ยแท้จริง {name if m['real'].get(real_key) else '10 ปี'} (หักเงินเฟ้อ)", pct(rl), s, 0.30,
+                           "ยิ่งสูงยิ่งคุ้มที่จะถือ (3.5% ขึ้นไป = เต็ม)" + ("" if s is not None else fail("real"))))
+        vals = 2
     elif kind == "gold":
-        s = None if m["real"] is None else clamp01((2.5 - m["real"]) / 2.5) * 100
-        out.append(("ดอกเบี้ยแท้จริง 10 ปี (TIPS)", pct(m["real"]), s, 0.4,
-                    "ต่ำ = หนุนทองคำ (0% หรือต่ำกว่า = เต็ม)" + ("" if s is not None else fail("real"))))
+        ser = m["goldreal"]
+        cur = ser[-1][1] if ser else None
+        s = va.percentile_score(ser, cur)
+        mid = sorted(v for _, v in ser)[len(ser) // 2] if ser else None
+        out.append(va.part("ราคาทองหลังหักเงินเฟ้อ เทียบตั้งแต่ปี 2000", "–" if cur is None else f"${cur:,.0f} (กลาง ${mid:,.0f})", s, 0.50,
+                           "แพงกว่าทุกช่วงในอดีต = 0 ถูกกว่าทุกช่วง = 100" + ("" if s is not None else fail("cpi"))))
+        rl = m["real"].get("10 YR")
+        s = None if rl is None else clamp01((3.0 - rl) / 3.0) * 100
+        out.append(va.part("ดอกเบี้ยแท้จริง 10 ปี (แรงหนุน)", pct(rl), s, 0.20, "ต่ำ = หนุนทองคำ (0% หรือต่ำกว่า = เต็ม)" + ("" if s is not None else fail("real"))))
         s = clamp01((1.1 - m["dxy"] / m["dxyavg"]) / 0.2) * 100 if m["dxy"] and m["dxyavg"] else None
         val = "–" if m["dxy"] is None else f"{m['dxy']:.1f}"
         avg = "–" if m["dxyavg"] is None else f"{m['dxyavg']:.1f}"
-        out.append(("ดัชนีดอลลาร์เทียบค่าเฉลี่ย 5 ปี", f"{val} (เฉลี่ย {avg})", s, 0.3,
-                    "ดอลลาร์อ่อนกว่าค่าเฉลี่ย = หนุนทองคำ" + ("" if s is not None else fail("dxy"))))
+        out.append(va.part("ดัชนีดอลลาร์เทียบค่าเฉลี่ย 5 ปี (แรงหนุน)", f"{val} (เฉลี่ย {avg})", s, 0.15,
+                           "ดอลลาร์อ่อนกว่าค่าเฉลี่ย = หนุนทองคำ" + ("" if s is not None else fail("dxy"))))
     elif kind == "btc":
-        mult = m["btc"] / m["btc200w"] if m["btc"] and m["btc200w"] else None
+        ser = m["btcmult"]
+        cur = ser[-1][1] if ser else None
+        s = va.percentile_score(ser, cur)
+        out.append(va.part("ราคาเทียบเส้นเฉลี่ย 200 สัปดาห์", "–" if cur is None else f"{cur:.2f} เท่า", s, 0.60,
+                           "เทียบกับทุกสัปดาห์ในอดีต: ถูกที่สุด = 100 แพงที่สุด = 0" + ("" if s is not None else fail("btc"))))
         dd = m["btc"] / m["btchigh"] - 1 if m["btc"] and m["btchigh"] else None
-        s = None if mult is None else clamp01((3.0 - mult) / 2.0) * 100
-        out.append(("ราคาเทียบเส้นเฉลี่ย 200 สัปดาห์", "–" if mult is None else f"{mult:.2f} เท่า", s, 0.5,
-                    "1 เท่าหรือต่ำกว่า = ถูกมากในอดีต · 3 เท่าขึ้นไป = แพง" + ("" if s is not None else fail("btc"))))
-        s = None if dd is None else clamp01(-dd / 0.6) * 100
-        out.append(("ห่างจากจุดสูงสุดเดิม", "–" if dd is None else f"{dd * 100:.1f}%", s, 0.2,
-                    "ลงจากยอด 60% ขึ้นไป = เต็ม" + ("" if s is not None else fail("btc"))))
-    return [{"label": a, "value": b, "score": c, "weight": d, "hint": e} for a, b, c, d, e in out]
+        s = None if dd is None else clamp01(-dd / 0.8) * 100
+        out.append(va.part("ห่างจากจุดสูงสุดเดิม", "–" if dd is None else f"{dd * 100:.1f}%", s, 0.25,
+                           "ลงจากยอด 80% ขึ้นไป = เต็ม" + ("" if s is not None else fail("btc"))))
+        vals = 2
+    head = out[:vals]
+    return out, va.blend(head) if head[0]["score"] is not None else None
 
 
 def load_macro():
     m = {"err": {}}
 
-    def safe(key, f):
+    def safe(key, f, empty):
         try:
-            return f()
+            return f() or empty
         except Exception as e:  # noqa: BLE001
             m["err"][key] = str(e)[:80]
-            return None
+            return empty
 
-    tnx = safe("y10", lambda: [v / 10 if v > 20 else v for v in closes("^TNX", "5y", "1wk")]) or []
-    dxy = safe("dxy", lambda: closes("DX-Y.NYB", "5y", "1wk")) or []
-    btc = safe("btc", lambda: closes("BTC-USD", "10y", "1wk")) or []
+    def rates(sym):  # very old Yahoo rate data was quoted x10
+        return [(t, v / 10 if v > 20 else v) for t, v in history(sym, "10y", "1wk")]
+
+    for key, sym in (("y10", "^TNX"), ("y30", "^TYX"), ("y5", "^FVX")):
+        m[key] = safe(key, lambda s=sym: rates(s), [])
+    dxy = safe("dxy", lambda: closes("DX-Y.NYB", "5y", "1wk"), [])
+    btc = safe("btc", lambda: history("BTC-USD", "max", "1wk"), [])
+    if len(btc) < 300:  # Yahoo may switch "max" to monthly bars
+        btc = safe("btc", lambda: history("BTC-USD", "10y", "1wk"), [])
+    c = [v for _, v in btc]
+    m["real"] = safe("real", real_yields, {})
+    gold, prices = safe("gold", lambda: history("GC=F", "max", "1mo"), []), safe("cpi", cpi, {})
+    if gold and prices:
+        latest = prices[max(prices)]
+        real = []
+        for t, v in gold:
+            d = time.gmtime(t + 3 * 86400)
+            real.append((t, v * latest / prices.get((d.tm_year, d.tm_mon), latest)))
+        m["goldreal"] = real
+    else:
+        m["goldreal"] = []
     m.update({
-        "y10": tnx[-1] if tnx else None, "y10avg": sum(tnx) / len(tnx) if tnx else None,
-        "real": safe("real", lambda: fred("DFII10")),
         "dxy": dxy[-1] if dxy else None, "dxyavg": sum(dxy) / len(dxy) if dxy else None,
-        "btc": btc[-1] if btc else None,
-        "btc200w": sum(btc[-200:]) / 200 if len(btc) >= 200 else None,
-        "btchigh": max(btc) if btc else None,
+        "btc": c[-1] if c else None, "btchigh": max(c) if c else None,
+        "btcmult": [(btc[i][0], c[i] / (sum(c[i - 199:i + 1]) / 200)) for i in range(199, len(c))],
     })
     return m
 
@@ -349,10 +494,11 @@ def main():
     dkinds = {s: k for s, _, _, k in DIVIDEND}
     kinds = {s: k for s, _, _, k in OTHERS}
     out, fails = [], 0
+    m = load_macro()
     for idx, (s, a, n, other, intl, parent, kind) in enumerate(jobs, 1):
         print(f"[{idx}/{len(jobs)}] {s} {n}", flush=True)
         try:
-            out.append(etf(s, a, n, other, intl, parent, kind))
+            out.append(etf(s, a, n, other, intl, parent, kind, m["y10"]))
         except Exception as e:  # noqa: BLE001
             fails += 1
             print(f"  failed: {e}", file=sys.stderr)
@@ -364,27 +510,25 @@ def main():
 
     sec_ref = median([r["pe"] for r in out if not r["other"] and not r["intl"] and not r["parent"]])
     ctry_ref = {reg: median([r["pe"] for r in out if r["parent"] and r["parent"] != DIV_PARENT and r["alt"] == reg]) for reg in ("พัฒนาแล้ว", "ตลาดเกิดใหม่")}
-    m = load_macro()
     for r in out:
         if r["other"]:
-            r["factors"] = macro_factors(kinds[r["sym"]], m)
-            parts = [(f["score"], f["weight"]) for f in r["factors"] if f["score"] is not None]
-            es = ema_score(r["emaDist"])
-            if es is not None:
-                parts.append((es, W_EMA))
-            w = sum(p[1] for p in parts)
-            r["score"] = sum(v * w_ for v, w_ in parts) / w if w > 0 else None
+            r["factors"], r["val"] = macro_factors(r["sym"], kinds[r["sym"]], m)
+            r["score"] = None if r["val"] is None else mix([(f["score"], f["weight"]) for f in r["factors"]] + [(row_ema(r), W_EMA)])
+            r["err"] = NO_DATA if r["val"] is None else None
         elif r.get("price") is not None:
             ref = ctry_ref.get(r["alt"]) if r["parent"] and r["parent"] != DIV_PARENT else sec_ref
             r["peRef"] = ref
-            r["score"] = total(pe_score(r["pe"], ref), r["emaDist"], r.get("fund"))
+            if r["parent"] == DIV_PARENT and r.get("val") is not None and div_score(r) is not None:
+                r["score"] = mix([(r["val"], W_DIV["val"]), (r.get("fund"), W_DIV["fund"]), (div_score(r), W_DIV["div"]), (row_ema(r), W_DIV["ema"])])
+            else:
+                r["score"] = total(r.get("val"), r)
     # Income funds borrow the valuation of what they hold (the app recomputes the final score the same way).
     by = {r["sym"]: r for r in out}
     for r in out:
         k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
         src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
         if src and src.get("score") is not None and r.get("price") is not None:
-            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "score"):
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "err", "score"):
                 r[f] = src.get(f)
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:

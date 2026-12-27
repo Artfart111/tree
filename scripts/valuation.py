@@ -1,0 +1,191 @@
+"""Cheap / expensive measures for fund_scan.py: every fund is compared with its OWN past, not with other groups.
+
+A measure's score is 50 at its usual level, 100 at two standard deviations cheap and 0 at two dear, using the average
+of a 5-year and a 10-year window. So calm groups (staples) get a tight band and swingy ones (energy) a wide band.
+"""
+import math
+
+YEAR = 365.25 * 86400
+CHEAP, DEAR = 60, 40  # label limits on the 0-100 valuation score (same numbers in Funds.kt)
+FWD_RATIO = 0.80      # usual forward P/E as a share of trailing P/E (S&P 500 5-year averages: about 20 against 25)
+
+FORWARD, NORMAL, YIELD, INTL, INCOME = "forward", "normal", "yield", "intl", "income"
+METHOD = {"XLE": NORMAL, "XLB": NORMAL, "XLU": YIELD, "XLRE": YIELD, "VNQ": YIELD}
+
+
+def clamp01(x):
+    return max(0.0, min(1.0, x))
+
+
+def own_score(series, cur, now, log=True, floor=0.08, high_is_cheap=False):
+    """(score, 5-year mean) of cur against its own monthly past [(time, value)], or (None, None) with under 3 years."""
+    if cur is None or (log and cur <= 0):
+        return None, None
+    f = math.log if log else (lambda v: v)
+    zs, mean5 = [], None
+    for years in (5, 10):
+        v = [f(x) for t, x in series if t >= now - years * YEAR and (not log or x > 0)]
+        if len(v) < 36:
+            continue
+        m = sum(v) / len(v)
+        sd = max(math.sqrt(sum((x - m) ** 2 for x in v) / len(v)), floor)
+        zs.append((f(cur) - m) / sd)
+        if years == 5:
+            mean5 = math.exp(m) if log else m
+    if not zs:
+        return None, None
+    z = sum(zs) / len(zs)
+    return clamp01(0.5 + (z if high_is_cheap else -z) / 4) * 100, mean5
+
+
+def percentile_score(series, cur):
+    """100 = cheaper than its whole past, 0 = dearer than its whole past."""
+    v = [x for _, x in series]
+    return None if cur is None or len(v) < 36 else 100 * sum(1 for x in v if x > cur) / len(v)
+
+
+def monthly(px):
+    """Every fourth weekly close plus the latest."""
+    return px[::-1][::4][::-1]
+
+
+def reports_per_year(eps):
+    """4 for quarterly reporters, 2 for half-yearly ones (common in Europe, Hong Kong and Australia), 1 for yearly."""
+    gaps = sorted(b[0] - a[0] for a, b in zip(eps[-13:], eps[-12:]))
+    if not gaps:
+        return None
+    g = gaps[len(gaps) // 2] / 86400
+    return 4 if g < 135 else 2 if g < 270 else 1
+
+
+def eps_at(eps, t, n, years=1):
+    """Yearly EPS known at time t; with years=5 the 5-year average, which irons out boom and bust profits."""
+    known = [e for e in eps if e[0] <= t]
+    need = n * years
+    if len(known) < need or t - known[-1][0] > (1.6 / n) * YEAR:
+        return None
+    return sum(e for _, e in known[-need:]) / years
+
+
+def ey_series(px, eps, years=1):
+    """Monthly earnings yield (EPS / price) of one stock from what was known at the time."""
+    n = reports_per_year(eps) if len(eps) >= 8 else None
+    if not n:
+        return {}
+    out = {}
+    for t, p in monthly(px):
+        e = eps_at(eps, t, n, years)
+        if e is not None and p > 0:
+            out[round(t / (28 * 86400))] = (t, max(-0.10, min(0.40, e / p)))
+    return out
+
+
+def fund_pe(holdings, key):
+    """Monthly P/E of today's top holdings: weights on earnings yields, so losses count and one huge P/E cannot dominate.
+
+    Returns (history, latest, weight covered, number of stocks).
+    """
+    hs = [(h["weight"] if h["weight"] > 0 else 1.0, h[key]) for h in holdings if h.get(key)]
+    if not hs:
+        return [], None, 0.0, 0
+    last = max(max(s) for _, s in hs)
+    hs = [(w, s) for w, s in hs if max(s) >= last - 1]
+    full = sum(w for w, _ in hs)
+    out = []
+    for m in sorted({m for _, s in hs for m in s}):
+        got = [(w, s[m]) for w, s in hs if m in s]
+        w = sum(a for a, _ in got)
+        if w < 0.7 * full:
+            continue
+        ey = sum(a * b[1] for a, b in got) / w
+        if ey > 0.004:
+            out.append((got[0][1][0], 1 / ey))
+    return out, out[-1][1] if out else None, full, len(hs)
+
+
+def yield_series(px, divs):
+    """Monthly dividend yield from the last year's worth of payments (counted by number, so shifting dates do no harm)."""
+    if len(divs) < 8 or not px:
+        return []
+    now = px[-1][0]
+    n = round(sum(1 for t, _ in divs if t > now - 5 * YEAR) / 5)
+    if n < 1:
+        return []
+    out = []
+    for t, p in monthly(px):
+        k = [d for d in divs if d[0] <= t]
+        if len(k) >= n and p > 0:
+            out.append((t, sum(v for _, v in k[-n:]) / p))
+    return out
+
+
+def whole_fund(eh):
+    """P/E, P/B and P/cash flow of the whole fund. Yahoo gives them upside down (0.04 = P/E 25)."""
+    def inv(v):
+        return 1 / v if v and v > 0 else None
+    pe, pb, pcf = inv(eh.get("pe")), inv(eh.get("pb")), inv(eh.get("pcf"))
+    # Earnings above cash flow across a whole fund means a broken row (Brazil shows P/E 0.2), so do not use it.
+    if pe is not None and (pe < 3 or (pcf is not None and pe < pcf)):
+        pe = None
+    return pe, pb, pcf
+
+
+def part(label, value, score, weight, hint):
+    return {"label": label, "value": value, "score": score, "weight": weight, "hint": hint}
+
+
+def blend(parts):
+    ok = [(p["score"], p["weight"]) for p in parts if p["score"] is not None]
+    w = sum(b for _, b in ok)
+    return sum(a * b for a, b in ok) / w if w > 0 else None
+
+
+def fund_valuation(method, holdings, px, divs, tnx, now):
+    """(score, parts) or (None, parts) when too little of the fund could be measured."""
+    f1 = lambda v: "–" if v is None else f"{v:.1f}"
+    fp = lambda v: "–" if v is None else f"{v * 100:.2f}%"
+    parts = []
+    hist, cur, cover, count = fund_pe(holdings, "ey")
+    enough = count >= 6 and (cover >= 0.10 or all(h["weight"] <= 0 for h in holdings))
+    s, avg = own_score(hist, cur, now) if enough else (None, None)
+    note = "" if enough else f" · ข้อมูลไม่พอ (มีกำไรย้อนหลัง {count} หุ้น {cover * 100:.0f}% ของกอง)"
+    w_pe = {FORWARD: 0.6, NORMAL: 0.4, YIELD: 0.3, INTL: 0.5, INCOME: 0.5}[method]
+    parts.append(part("P/E เทียบอดีตของกลุ่มเอง", f"{f1(cur if enough else None)} (ปกติ {f1(avg)})", s, w_pe, "ต่ำกว่าปกติ = ถูก" + note))
+
+    if method == NORMAL:
+        h2, c2, cv2, n2 = fund_pe(holdings, "ey5")
+        s2, a2 = own_score(h2, c2, now) if n2 >= 5 else (None, None)
+        parts.append(part("ราคาเทียบกำไรเฉลี่ย 5 ปี", f"{f1(c2)} (ปกติ {f1(a2)})", s2, 0.6, "ใช้กำไรหลายปี กันกำไรช่วงบูมทำให้ดูถูก"))
+    if method == FORWARD:
+        fw = [(h["weight"] if h["weight"] > 0 else 1.0, h["fpe"]) for h in holdings if h.get("fpe") and h["fpe"] > 0]
+        fpe = sum(w for w, _ in fw) / sum(w / p for w, p in fw) if len(fw) >= 6 else None
+        s2 = own_score([(t, v * FWD_RATIO) for t, v in hist], fpe, now)[0] if enough else None
+        parts.append(part("P/E ล่วงหน้า 1 ปี", f"{f1(fpe)} (ปกติ {f1(avg * FWD_RATIO if avg else None)})", s2, 0.4, "ใช้กำไรที่นักวิเคราะห์คาด"))
+    if method in (YIELD, INTL, INCOME):
+        ys = yield_series(px, divs)
+        y = ys[-1][1] if ys and ys[-1][1] >= 0.005 else None
+        s2, a2 = own_score(ys, y, now, high_is_cheap=True)
+        parts.append(part("ปันผลเทียบอดีตของตัวเอง", f"{fp(y)} (ปกติ {fp(a2)})", s2, 0.4 if method == YIELD else 0.5, "ปันผลสูงกว่าปกติ = ราคาถูก"))
+        if method == YIELD:
+            spread = []
+            for t, v in ys:
+                r = [x for tt, x in tnx if tt <= t + 4 * 86400]
+                if r:
+                    spread.append((t, v - r[-1] / 100))
+            cs = spread[-1][1] if spread else None
+            s3, a3 = own_score(spread, cs, now, log=False, floor=0.004, high_is_cheap=True)
+            parts.append(part("ปันผลลบ yield พันธบัตร 10 ปี", f"{fp(cs)} (ปกติ {fp(a3)})", s3, 0.3, "ยิ่งต่ำกว่าปกติ ยิ่งแพงเมื่อเทียบพันธบัตร"))
+    return blend(parts), parts
+
+
+def stock_valuation(h, peers_pe, now):
+    """One stock: half against its own past, half against the others in the same fund."""
+    s = sorted(h["ey"].items()) if h.get("ey") else []
+    hist = [(t, 1 / e) for _, (t, e) in s if e > 0.004]
+    cur = 1 / s[-1][1][1] if s and s[-1][1][1] > 0.004 else None
+    own = own_score(hist, cur, now, floor=0.10)[0]
+    peer = None
+    if cur and peers_pe:
+        peer = clamp01((1.5 - cur / peers_pe) / 1.0) * 100
+    got = [x for x in (own, peer) if x is not None]
+    return sum(got) / len(got) if got else None
