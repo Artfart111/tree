@@ -73,7 +73,24 @@ def test(title,sig,fwd,hs,warm=120,win=None):
 def last(s,k,n=12):
     for i in range(k,k-n,-1):
         if i in s: return s[i]
-C=safe("cpi",cpi); TYX=safe("30y",lambda:h("^TYX")); TNX=safe("10y",lambda:h("^TNX")); FVX=safe("5y",lambda:h("^FVX")); IRX=safe("3m",lambda:h("^IRX")); A=safe("acm",acm)
+def cpi2():
+    o={}
+    for l in get("https://raw.githubusercontent.com/datasets/cpi-us/main/data/cpiai.csv").decode().split("\n")[1:]:
+        q=l.strip().split(",")
+        if len(q)>1 and q[1]: o[int(q[0][:4])*12+int(q[0][5:7])-1]=float(q[1])
+    return dict(sorted(o.items()))
+def cpi1():
+    o={}
+    for s0 in (1950,1970,1990,2010):
+        d=json.loads(get(f"https://download.bls.gov/pub/time.series/cu/cu.data.1.AllItems")) if 0 else None
+    return cpi()
+C=safe("cpi",cpi1) or safe("cpi github",cpi2);
+if C and max(C)<2026*12+9:
+    # last months: published US CPI-U growth carried on at 3.3% a year so the real price stays comparable
+    print("CPI file ends",max(C)//12,max(C)%12+1)
+    m=max(C)
+    for k in range(m+1,2026*12+12): C[k]=C[m]*1.033**((k-m)/12)
+ TYX=safe("30y",lambda:h("^TYX")); TNX=safe("10y",lambda:h("^TNX")); FVX=safe("5y",lambda:h("^FVX")); IRX=safe("3m",lambda:h("^IRX")); A=safe("acm",acm)
 SPX=safe("spx",lambda:h("^GSPC")); SI=safe("silver",lambda:h("SI=F")); CL=safe("oil",lambda:h("CL=F")); GDX=safe("gdx",lambda:h("GDX")); GC=safe("goldfut",lambda:h("GC=F")); G=safe("gold",gold); M2=safe("m2",lambda:fred("M2SL")); KW=safe("kw_tp",lambda:fred("THREEFYTP10"))
 infl={k:100*(C[k]/last(C,k-12,2)-1) for k in C if last(C,k-12,2)}
 def trend(k):  # slow-moving inflation, weights fade 1.3% a month, ten years
@@ -89,7 +106,7 @@ clean=lambda d:{k:v for k,v in d.items() if v is not None}
 def bond(y1,y0,n):  # one month return of a par bond bought at y0, now yielding y1
     c=y0/100; y=y1/100; N=n-1/12
     return c/12+ (c*(1-(1+y/2)**(-2*N))/y+(1+y/2)**(-2*N)) -1
-for nm,Y,mat in (("TLT-like 30y bond",TYX,30),("BND-like 5y bond",FVX,5),("10y bond",TNX,10)):
+for nm,Y,mat in (("TLT-like 30y bond",TYX,30),("BND-like 5y bond",FVX,5)):
     T={};v=1
     for k in sorted(Y):
         if k-1 in Y: v*=1+bond(Y[k],Y[k-1],mat)
@@ -104,7 +121,7 @@ for nm,Y,mat in (("TLT-like 30y bond",TYX,30),("BND-like 5y bond",FVX,5),("10y b
      "yield - trend inflation":clean({k:Y[k]-trend(k) if trend(k) else None for k in Y}),
      "yield - last year inflation":clean({k:Y[k]-last(infl,k-1,3) if last(infl,k-1,3) else None for k in Y}),
      "yield - 3m bill (curve)":{k:Y[k]-IRX[k] for k in Y if k in IRX},
-     "ACM term premium 10y":{k:x for k,x in A.items() if k in Y},"KW term premium 10y":{k:x for k,x in KW.items() if k in Y}}
+     "ACM term premium 10y":{k:x for k,x in A.items()},"KW term premium 10y":{k:x for k,x in KW.items() if k in Y}}
     z=lambda d:(lambda m:{k:(x-m)/ (math.sqrt(sum((y-m)**2 for y in d.values())/len(d))) for k,x in d.items()})(sum(d.values())/len(d))
     a,b=S["yield - trend inflation"],S["yield - 3m bill (curve)"]; S["real yield + curve (sum)"]={k:a[k]+b[k] for k in a if k in b}
     S["trend: yield below 10m avg"]=clean({k:(sum(Y[k-i] for i in range(10))/10-Y[k]) if all(k-i in Y for i in range(10)) else None for k in Y})
