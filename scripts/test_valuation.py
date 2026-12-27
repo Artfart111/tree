@@ -80,4 +80,9 @@ assert not va.losing_money({"ey": va.ey_series(px, q), "margin": -0.1}, 50)  # a
 assert not va.losing_money({"ey": {}, "margin": None}, None)
 tiny = va.ey_series(px, [(t, 0.01) for t, _ in q], steady=True)
 assert va.losing_money({"ey": tiny, "margin": -0.04}, None) and not va.losing_money({"ey": tiny, "margin": 0.04}, None)
+one = {"ey": va.ey_series(wob, q, steady=True)}
+own = va.stock_valuation(one, None, NOW)
+near(va.stock_valuation(one, 10, NOW), 0.7 * own, 0.01)          # twice its industry's P/E: no peer points
+near(va.stock_valuation(one, 40, NOW), 0.7 * own + 30, 0.01)     # half its industry's P/E: all of them
+assert va.stock_valuation({"ey": va.ey_series(px[-60:], q)}, 40, NOW) is None  # peers alone never make a label
 print("all valuation tests passed")

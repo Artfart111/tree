@@ -52,6 +52,12 @@ NO_DATA = "ข้อมูลไม่พอสำหรับบอกว่า
 
 # Dividend & income group (after bitcoin/gold/bonds in the app). Not part of the 11-sector ranking.
 DIV_PARENT = "DIV"
+# Yahoo's sector name -> the sector fund whose holdings are the stock's peers. Same map in Funds.kt.
+SECTOR_FUND = {
+    "Technology": "XLK", "Communication Services": "XLC", "Consumer Cyclical": "XLY", "Consumer Defensive": "XLP",
+    "Energy": "XLE", "Financial Services": "XLF", "Healthcare": "XLV", "Industrials": "XLI",
+    "Basic Materials": "XLB", "Real Estate": "XLRE", "Utilities": "XLU",
+}
 DIVIDEND = [
     ("SCHD", "ปันผลสหรัฐฯ", "ปันผลคุณภาพ สหรัฐฯ", ""),
     ("VYM", "ปันผลสหรัฐฯ", "ปันผลสูง สหรัฐฯ", "ref"),
@@ -227,6 +233,7 @@ def fetch_stock(sym):
     f, med, up_share, qtext = qa.quality(qa.yearly_eps(eps), nets, revs, margin, roe, ds)
     return {"ey": va.ey_series(wpx, eps, steady=True), "eyraw": va.ey_series(wpx, eps), "ey5": va.ey_series(wpx, eps, 5),
             "fey": va.forward_ey(wpx, eps, num(i.get("forwardPE"))),
+            "group": SECTOR_FUND.get(i.get("sector")) if i.get("country") == "United States" else None,
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
             "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv}
@@ -367,22 +374,18 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
         except Exception as ex:  # noqa: BLE001
             print(f"  holdings {sym}: {ex}", file=sys.stderr)
     now = time.time()
-    peers = median([1 / max(h["ey"].items())[1][1] for h in holdings if h["ey"] and max(h["ey"].items())[1][1] > 0.004])
     for h in holdings:
-        h["val"] = va.stock_valuation(h, peers, now)
-        h["loss"] = va.losing_money(h, h["val"])
+        h["loss"] = va.losing_money(h, va.stock_valuation(h, None, now))
         if h["loss"]:
-            h["val"] = h["pe"] = None  # Yahoo's P/E here is a forecast one
-        h["score"] = total(h["val"], h)
+            h["pe"] = None  # Yahoo's P/E here is a forecast one
     val, parts, warn = None, [], None
     if not other and not kind.startswith("proxy:"):
         method = va.METHOD.get(sym) or (va.INTL if intl or parent in ("VEA", "VWO") else
                                         va.INCOME if parent == DIV_PARENT and sym != "QQQ" else va.FORWARD)
         val, parts, warn = va.fund_valuation(method, holdings, wpx, dividends(sym) if sym != "SET50" else [], tnx, now)
     for h in holdings:
-        for k in ("ey", "eyraw", "ey5", "fey"):
+        for k in ("ey", "eyraw", "ey5", "fey", "group"):
             h.pop(k, None)
-    holdings.sort(key=lambda h: h["score"] if h["score"] is not None else -1, reverse=True)
     fund = weighted(holdings, "fund")
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
@@ -542,6 +545,28 @@ def load_macro():
     return m
 
 
+def value_stocks(out):
+    """Second pass, once every sector fund is known: one score per stock, the same in every fund that holds it."""
+    names = {s: n for s, _, n in SECTORS}
+    member, ref = {}, {}
+    for r in out:
+        if r["sym"] in names and r["holdings"]:
+            ref[r["sym"]] = median([va.latest_pe(_STOCKS[h["sym"]]) for h in r["holdings"]])
+            for h in r["holdings"]:
+                member[h["sym"]] = r["sym"]  # the fund's own choice of industry wins over Yahoo's
+    now, done = time.time(), {}
+    for r in out:
+        for h in r["holdings"]:
+            sym = h["sym"]
+            if sym not in done:
+                g = member.get(sym) or _STOCKS[sym]["group"]
+                peers = ref.get(g)
+                val = None if h["loss"] else va.stock_valuation(_STOCKS[sym], peers, now)
+                done[sym] = {"val": val, "score": total(val, h), "peerPe": peers, "peerGroup": names.get(g) if peers else None}
+            h.update(done[sym])
+        r["holdings"].sort(key=lambda h: h["score"] if h["score"] is not None else -1, reverse=True)
+
+
 def main():
     jobs = [(s, a, n, False, False, "", "") for s, a, n in SECTORS]
     jobs += [(s, a, n, False, True, "", "") for s, a, n in INTL]
@@ -565,6 +590,7 @@ def main():
     if fails > len(jobs) // 2:
         sys.exit(f"too many failures ({fails}); keeping the previous data")
 
+    value_stocks(out)
     sec_ref = median([r["pe"] for r in out if not r["other"] and not r["intl"] and not r["parent"]])
     ctry_ref = {reg: median([r["pe"] for r in out if r["parent"] and r["parent"] != DIV_PARENT and r["alt"] == reg]) for reg in ("พัฒนาแล้ว", "ตลาดเกิดใหม่")}
     for r in out:

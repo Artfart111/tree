@@ -255,8 +255,19 @@ def losing_money(h, val):
     return val is None and h.get("margin") is not None and h["margin"] < 0
 
 
+W_OWN, W_PEER = 0.7, 0.3
+
+
+def latest_pe(h):
+    """P/E on steady profits as of the latest price, or None after a loss."""
+    ey = max(h["ey"].items())[1][1] if h.get("ey") else 0
+    return 1 / ey if ey > 0.004 else None
+
+
 def stock_valuation(h, peers_pe, now):
-    """One stock: half against its own past, half against the others in the same fund."""
+    """One stock: 70% against its own past, 30% against its industry (own past alone when peers_pe is None).
+
+    Never against whatever else sits in the same fund, so a stock scores the same wherever it is listed."""
     s = sorted(h["ey"].items()) if h.get("ey") else []
     hist = [(t, 1 / e) for _, (t, e) in s if e > 0.004]
     cur = 1 / s[-1][1][1] if s and s[-1][1][1] > 0.004 else None
@@ -264,5 +275,6 @@ def stock_valuation(h, peers_pe, now):
     peer = None
     if cur and peers_pe:
         peer = clamp01((1.5 - cur / peers_pe) / 1.0) * 100
-    got = [x for x in (own, peer) if x is not None]
-    return sum(got) / len(got) if got else None
+    if own is None:
+        return None
+    return own if peer is None else W_OWN * own + W_PEER * peer

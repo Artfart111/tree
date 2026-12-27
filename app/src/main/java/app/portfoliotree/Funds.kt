@@ -161,12 +161,14 @@ data class StockRow(
     val emaDist: Double?, val pe: Double?, val roe: Double?, val score: Double?,
     val de: Double? = null, val margin: Double? = null, val growth: Double? = null, val fund: Double? = null,
     val emaDistW: Double? = null,
-    /** Cheap (100) … dear (0) from the cloud scan: half against its own past, half against the others in the fund. */
+    /** Cheap (100) … dear (0) from the cloud scan: 70% against its own past, 30% against its industry; the same in every fund. */
     val valScore: Double? = null,
     /** Several-year view of profits, e.g. "กำไรไม่ลด 7/8 ปี · โตสม่ำเสมอ +16%/ปี", and the debt yardstick that fits the business. */
     val quality: String? = null, val debtLabel: String? = null, val debt: String? = null,
     /** Lost money over the last year, so no P/E can call it cheap or dear. */
-    val loss: Boolean = false
+    val loss: Boolean = false,
+    /** The industry this stock is compared with and that industry's middle P/E; null when judged on its own past alone. */
+    val peerPe: Double? = null, val peerGroup: String? = null
 )
 
 data class EtfRow(
@@ -243,7 +245,8 @@ object FundStore {
                         h.optString("sym"), h.optString("name"), h.optDouble("weight", 0.0),
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
                         h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val"),
-                        h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false)
+                        h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false),
+                        h.dN("peerPe"), h.sN("peerGroup")
                     )
                 }
                 EtfRow(
@@ -290,7 +293,7 @@ object FundStore {
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
                 j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
-                j.put("loss", h.loss); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
+                j.put("loss", h.loss); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -995,7 +998,7 @@ object FundScanner {
                         if (o == null) h else h.copy(
                             valScore = o.valScore, fund = o.fund ?: h.fund, quality = o.quality ?: h.quality,
                             debtLabel = o.debtLabel ?: h.debtLabel, debt = o.debt ?: h.debt,
-                            loss = o.loss, pe = if (o.loss) null else h.pe
+                            loss = o.loss, peerPe = o.peerPe, peerGroup = o.peerGroup, pe = if (o.loss) null else h.pe
                         )
                     },
                     err = row.err ?: if (old == null && FUND_ALL.none { it.sym == row.sym && it.isProxy() }) NO_VALUATION else null
@@ -1221,7 +1224,12 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
         if (open) Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(F_LINE))
             Text("ราคา", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
-            ExplainRow("P/E", if (h.loss) "ไม่มี" else h.pe?.let { fNum(it) }, if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else (if (h.valuation() == null) "ประวัติกำไรไม่พอ จึงไม่บอกถูกแพง · " else "") + "ราคากี่เท่าของกำไรต่อปี · กลางในกอง " + fNum(peRef))
+            ExplainRow("P/E", if (h.loss) "ไม่มี" else h.pe?.let { fNum(it) }, if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else (if (h.valuation() == null) "ประวัติกำไรไม่พอ จึงไม่บอกถูกแพง · " else "") + "ราคากี่เท่าของกำไรต่อปี" + when {
+                h.peerGroup != null -> " · กลางกลุ่ม" + h.peerGroup + " " + fNum(h.peerPe)
+                peRef != null -> " · กลางในกอง " + fNum(peRef)
+                h.valuation() != null -> " · เทียบกับอดีตของหุ้นเอง"
+                else -> ""
+            })
             ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล")
             Text("กำไร", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
             ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ")
@@ -1433,7 +1441,7 @@ private fun FundList(
                     "พื้นฐานเน้นกำไรโตต่อเนื่อง: ความสม่ำเสมอราว 8 ปี 35% การเติบโตต่อปีที่ไม่พึ่งปีล่าสุด 25% อัตรากำไรสุทธิที่ไม่ลด 20% ROE 10% หนี้ 10% (ประวัติสั้นได้ไม่เกิน 50) · หนี้: ธนาคารและประกันดูทุนต่อสินทรัพย์ บริษัทที่ทุนติดลบจากการซื้อหุ้นคืนดูหนี้สุทธิต่อกำไรเงินสด (EBITDA) · " +
                     "ป้าย ถูก/กลาง/แพง ดูจากความถูกแพงอย่างเดียว โดยเทียบแต่ละกลุ่มกับอดีต 5 และ 10 ปีของตัวเอง ไม่เทียบข้ามกลุ่ม (50 = ระดับปกติ) " +
                     "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ล่วงหน้า " +
-                    "หุ้นในกอง: เทียบอดีตตัวเองครึ่งหนึ่ง เทียบเพื่อนในกองครึ่งหนึ่ง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield เทียบอดีต และดอกเบี้ยแท้จริง · " +
+                    "หุ้นในกอง: เทียบอดีตตัวเอง 70% เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield เทียบอดีต และดอกเบี้ยแท้จริง · " +
                     "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) · " +
                     "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · หุ้นที่ขาดทุนหรือข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · ถูก ⚠ = ราคาถูกแต่พื้นฐานต่ำกว่า 45 · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ และ BLS (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
@@ -1591,7 +1599,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             }
         }
         items(holds) { h ->
-            StockCard(h, holds.indexOf(h) + 1, weekly, holdRef, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
+            StockCard(h, holds.indexOf(h) + 1, weekly, holdRef.takeIf { r.parent == CUSTOM_PARENT }, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
         }
         item {
             Text(
