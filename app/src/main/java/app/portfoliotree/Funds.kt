@@ -1151,8 +1151,78 @@ private fun FactorCard(f: Factor) {
     }
 }
 
-private fun debtText(label: String?, value: String?, de: Double?): String =
-    if (label != null && value != null) "$label $value" else "หนี้/ทุน " + (de?.let { String.format(Locale.US, "%.2f", it) } ?: "ไม่มีข้อมูล")
+/** Business quality in one plain phrase, e.g. "พื้นฐานดี 63". */
+private fun qualityWord(fund: Double?): String = when {
+    fund == null -> "พื้นฐานไม่มีข้อมูล"
+    fund >= 60 -> "พื้นฐานดี " + fScore(fund)
+    fund >= 45 -> "พื้นฐานพอใช้ " + fScore(fund)
+    else -> "พื้นฐานอ่อน " + fScore(fund)
+}
+
+/** One value of the profit record text, e.g. qualityPart("กำไรไม่ลด 5/8 ปี · …", "กำไรไม่ลด") = "5/8 ปี". */
+private fun qualityPart(quality: String?, label: String): String? =
+    quality?.split(" · ")?.firstOrNull { it.startsWith("$label ") }?.removePrefix("$label ")
+
+@Composable
+private fun WarnLines(err: String?, warn: String?) {
+    if (err != null) Text(err, fontSize = 11.sp, color = F_ORANGE)
+    if (warn != null) Text("⚠ กำไรอาจพีค", fontSize = 11.sp, color = F_ORANGE)
+}
+
+/** One explained number inside an opened stock card. */
+@Composable
+private fun ExplainRow(label: String, value: String?, meaning: String) {
+    if (value == null) return
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(label, fontSize = 13.sp, color = F_INK)
+            Text(meaning, fontSize = 11.sp, color = F_MUTED)
+        }
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+    }
+}
+
+/** Short stock card: name, quality and growth. Tapping opens every number with a one-line meaning. */
+@Composable
+private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, open: Boolean, onToggle: () -> Unit) {
+    val growth = qualityPart(h.quality, "โตสม่ำเสมอ")
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+            .clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
+            Column(Modifier.weight(1f)) {
+                Text(h.sym + (if (open) "  ▴" else "  ▾"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(qualityWord(h.fund), fontSize = 12.sp, color = F_INK)
+                if (growth != null) Text("กำไรโต $growth", fontSize = 12.sp, color = F_INK)
+            }
+            ScoreCol(h.scoreFor(weekly, peRef), h.valuation(peRef))
+            ChartBtn(h.sym, h.name)
+        }
+        if (open) Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(F_LINE))
+            Text("ราคา", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
+            ExplainRow("P/E", h.pe?.let { fNum(it) }, "ราคากี่เท่าของกำไรต่อปี · กลางในกอง " + fNum(peRef))
+            ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล")
+            Text("กำไร", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
+            ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ")
+            ExplainRow("กำไรโตต่อปี", growth?.removeSuffix("/ปี"), "ระยะยาว ไม่พึ่งปีล่าสุด")
+            ExplainRow("ปีที่แย่ที่สุด", qualityPart(h.quality, "แย่สุด"), "กำไรเปลี่ยนไปกี่ % ในปีนั้น")
+            ExplainRow("กำไรสุทธิ", h.margin?.let { fPlain(it) }, "รายได้ 100 บาท เหลือเป็นกำไรกี่บาท")
+            Text("ความแข็งแรง", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
+            ExplainRow(h.debtLabel ?: "หนี้/ทุน", h.debt ?: h.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", debtMeaning(h.debtLabel))
+            ExplainRow("สัดส่วนในกอง", h.weight.takeIf { it > 0 }?.let { fPlain(it) }, "กองนี้ถือหุ้นตัวนี้กี่ %")
+        }
+    }
+}
+
+private fun debtMeaning(label: String?): String = when (label) {
+    "ทุน/สินทรัพย์" -> "เงินของธนาคารเอง · 8% ขึ้นไปถือว่าดี"
+    "หนี้สุทธิ/กำไรเงินสด" -> "ใช้กำไรกี่ปีคืนหนี้หมด · ต่ำกว่า 3 ถือว่าดี"
+    else -> "ต่ำกว่า 1 เท่าถือว่าดี"
+}
 
 /** First measure in words for the list rows, e.g. "P/E 17.2 (ปกติ 20.1)". */
 private fun EtfRow.valueLine(): String = valParts.firstOrNull()?.takeIf { it.score != null }?.let { "P/E " + it.value } ?: ("P/E " + fNum(pe))
@@ -1269,13 +1339,8 @@ private fun FundList(
                     Column(Modifier.weight(1f)) {
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                        Text(
-                            emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · " + r.valueLine(),
-                            fontSize = 12.sp, color = F_MUTED
-                        )
-                        Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund) + " · " + debtText(r.debtLabel, r.debt, r.de), fontSize = 12.sp, color = F_MUTED)
-                        if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
-                        if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
+                        Text(qualityWord(r.fund) + " · P/E " + fNum(r.pe), fontSize = 12.sp, color = F_INK)
+                        WarnLines(r.err, r.warn)
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
@@ -1294,10 +1359,8 @@ private fun FundList(
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
-                        Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                        Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 12.sp, color = F_MUTED)
-                        if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
-                        if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
+                        Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
+                        WarnLines(r.err, r.warn)
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
@@ -1305,7 +1368,7 @@ private fun FundList(
             }
         }
         if (divRows.isNotEmpty()) {
-            item { FoldHead("ปันผล & Income", "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15", divRows.size, isOpen("div")) { toggle("div") } }
+            item { FoldHead("ปันผล & Income", "เน้นเงินปันผล", divRows.size, isOpen("div")) { toggle("div") } }
             items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
                 val rank = divRows.indexOf(r) + 1
                 Row(
@@ -1316,15 +1379,9 @@ private fun FundList(
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
-                        Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                        Text(
-                            "ปันผล 12 เดือน " + (r.dyld?.let { String.format("%.1f%%", it * 100) } ?: fPlain(r.yld)) +
-                                (r.dgrow?.let { " · โต 5 ปี " + String.format("%.1f%%", it * 100) } ?: "") +
-                                " · " + emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)),
-                            fontSize = 12.sp, color = F_MUTED
-                        )
-                        if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
-                        if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
+                        Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
+                        Text("ปันผล " + fPlain(r.dyld ?: r.yld) + (if (r.fund != null) " · " + qualityWord(r.fund) else ""), fontSize = 12.sp, color = F_INK)
+                        WarnLines(r.err, r.warn)
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
@@ -1345,13 +1402,8 @@ private fun FundList(
                 Column(Modifier.weight(1f)) {
                     Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                    Text(
-                        emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · P/E " + fNum(r.pe) +
-                            " · พื้นฐาน " + fScore(r.fund),
-                        fontSize = 12.sp, color = F_MUTED
-                    )
-                    if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
-                    if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
+                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.pe), fontSize = 12.sp, color = F_INK)
+                    WarnLines(r.err, r.warn)
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation())
                 ChartBtn(r.sym, r.sector)
@@ -1445,6 +1497,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
     val holdRef = FundScore.median(r.holdings.mapNotNull { it.pe })
     val holds = r.holdings.sortedByDescending { it.scoreFor(weekly, holdRef) ?: -1.0 }
     val wUsed = r.weeklyUsed(weekly)
+    var openStock by remember(r.sym) { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1516,33 +1569,12 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it) }
                 )
                 MetricRow({ Metric("กำไรปีล่าสุด", fPct(r.growth), "ดูประกอบ ไม่คิดคะแนน", it) }, { Metric("คะแนนพื้นฐาน", fScore(r.fund), "เน้นกำไรโตต่อเนื่องหลายปี", it) })
-                SectionHead("หุ้นท็อป 10 ในกอง", "P/E กลางในกอง " + fNum(FundScore.median(r.holdings.mapNotNull { it.pe })) + " · คะแนน มาก → น้อย")
+                SectionHead("หุ้นท็อป 10 ในกอง", "แตะการ์ดเพื่อดูความหมาย")
                 if (r.holdings.isEmpty()) Text("ยังไม่มีรายชื่อหุ้น ลองรีเฟรชอีกครั้งภายหลัง", fontSize = 13.sp, color = F_MUTED)
             }
         }
         items(holds) { h ->
-            val i = holds.indexOf(h) + 1
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("$i", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(h.sym, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
-                    Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "สัดส่วน " + fPlain(h.weight) + " · P/E " + fNum(h.pe) + " · " + emaLabel(weekly, h.emaDistW != null) + " " + fPct(h.distFor(weekly)),
-                        fontSize = 12.sp, color = F_MUTED
-                    )
-                    Text(
-                        (h.quality?.let { it + "\n" } ?: "") + debtText(h.debtLabel, h.debt, h.de) + " · กำไรสุทธิ " + fPlain(h.margin) + " · พื้นฐาน " + fScore(h.fund),
-                        fontSize = 12.sp, color = F_MUTED
-                    )
-                }
-                ScoreCol(h.scoreFor(weekly, holdRef), h.valuation(holdRef))
-                ChartBtn(h.sym, h.name)
-            }
+            StockCard(h, holds.indexOf(h) + 1, weekly, holdRef, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
         }
         item {
             Text(
@@ -1585,10 +1617,8 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                 Column(Modifier.weight(1f)) {
                     Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                     Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                    Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · " + r.valueLine(), fontSize = 12.sp, color = F_MUTED)
-                    Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund), fontSize = 12.sp, color = F_MUTED)
-                    if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
-                    if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
+                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.pe), fontSize = 12.sp, color = F_INK)
+                    WarnLines(r.err, r.warn)
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation())
                 ChartBtn(r.sym, r.sector)
