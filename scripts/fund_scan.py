@@ -231,7 +231,8 @@ def fetch_stock(sym):
     growth = num(i.get("earningsGrowth"))
     f = fund_score(de, margin, growth, roe)
     eps = reported_eps(sym)
-    return {"ey": va.ey_series(wpx, eps), "ey5": va.ey_series(wpx, eps, 5), "fpe": num(i.get("forwardPE")),
+    return {"ey": va.ey_series(wpx, eps, steady=True), "eyraw": va.ey_series(wpx, eps), "ey5": va.ey_series(wpx, eps, 5),
+            "fey": va.forward_ey(wpx, eps, num(i.get("forwardPE"))),
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w}
 
@@ -334,19 +335,19 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     for h in holdings:
         h["val"] = va.stock_valuation(h, peers, now)
         h["score"] = total(h["val"], h)
-    val, parts = None, []
+    val, parts, warn = None, [], None
     if not other and not kind.startswith("proxy:"):
         method = va.METHOD.get(sym) or (va.INTL if intl or parent in ("VEA", "VWO") else
                                         va.INCOME if parent == DIV_PARENT and sym != "QQQ" else va.FORWARD)
-        val, parts = va.fund_valuation(method, holdings, wpx, dividends(sym) if sym != "SET50" else [], tnx, now)
+        val, parts, warn = va.fund_valuation(method, holdings, wpx, dividends(sym) if sym != "SET50" else [], tnx, now)
     for h in holdings:
-        for k in ("ey", "ey5", "fpe"):
+        for k in ("ey", "eyraw", "ey5", "fey"):
             h.pop(k, None)
     holdings.sort(key=lambda h: h["score"] if h["score"] is not None else -1, reverse=True)
     fund = weighted(holdings, "fund")
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
-        "upside": weighted(holdings, "upside"), "pe": whole[0] or pe_agg(holdings), "pb": whole[1], "pcf": whole[2], "val": val, "valParts": parts, "roe": weighted(holdings, "roe"),
+        "upside": weighted(holdings, "upside"), "pe": whole[0] or pe_agg(holdings), "pb": whole[1], "pcf": whole[2], "val": val, "valParts": parts, "warn": warn, "roe": weighted(holdings, "roe"),
         "yld": yld, "expense": exp, "score": None, "holdings": holdings,
         "err": NO_DATA if val is None and not other and not kind.startswith("proxy:") else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
@@ -544,7 +545,7 @@ def main():
         k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
         src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
         if src and src.get("score") is not None and r.get("price") is not None:
-            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "err", "score"):
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "warn", "err", "score"):
                 r[f] = src.get(f)
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:

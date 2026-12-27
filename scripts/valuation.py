@@ -9,6 +9,9 @@ YEAR = 365.25 * 86400
 CHEAP, DEAR = 60, 40  # label limits on the 0-100 valuation score (same numbers in Funds.kt)
 FWD_RATIO = 0.80      # usual forward P/E as a share of trailing P/E (S&P 500 5-year averages: about 20 against 25)
 
+PEAK, PEAK_FWD, PEAK_FLOOR = 2.0, 2.5, 0.3  # see steady_eps
+PEAK_NOTE = "P/E ต่ำเพราะกำไรช่วงนี้สูงผิดปกติ ซึ่งอาจเป็นจุดพีค คะแนนนี้หักส่วนที่ผิดปกติออกแล้ว"
+
 FORWARD, NORMAL, YIELD, INTL, INCOME = "forward", "normal", "yield", "intl", "income"
 METHOD = {"XLE": NORMAL, "XLB": NORMAL, "XLU": YIELD, "XLRE": YIELD, "VNQ": YIELD}
 
@@ -79,7 +82,32 @@ def eps_at(eps, t, n, years=1):
     return sum(e for _, e in known[-need:]) / years
 
 
-def ey_series(px, eps, years=1):
+def steady_eps(e, before, cap=PEAK):
+    """Boom profits count only up to twice the average of the 4 years before (steady growth of 30% a year stays under that).
+
+    Low P/Es at a profit peak (memory chips, refiners) are the classic trap. At least 30% of the profit always counts,
+    so a young company with losses behind it is not treated as earning nothing.
+    """
+    return e if before is None or e <= 0 else min(e, max(cap * before, PEAK_FLOOR * e))
+
+
+def eps_before(eps, t, n):
+    """Average yearly EPS of the 4 years before the latest one, so a boom does not lift its own yardstick."""
+    a5, a1 = eps_at(eps, t, n, 5), eps_at(eps, t, n)
+    return None if a5 is None or a1 is None else (5 * a5 - a1) / 4
+
+
+def forward_ey(px, eps, fpe):
+    """(steady, plain) earnings yield on next year's expected profit."""
+    if not fpe or fpe <= 0 or not px:
+        return None
+    n = reports_per_year(eps) if len(eps) >= 8 else None
+    t, p = px[-1]
+    e = p / fpe
+    return steady_eps(e, eps_before(eps, t, n) if n else None, PEAK_FWD) / p, e / p
+
+
+def ey_series(px, eps, years=1, steady=False):
     """Monthly earnings yield (EPS / price) of one stock from what was known at the time."""
     n = reports_per_year(eps) if len(eps) >= 8 else None
     if not n:
@@ -87,6 +115,8 @@ def ey_series(px, eps, years=1):
     out = {}
     for t, p in monthly(px):
         e = eps_at(eps, t, n, years)
+        if steady and e is not None:
+            e = steady_eps(e, eps_before(eps, t, n))
         if e is not None and p > 0:
             out[round(t / (28 * 86400))] = (t, max(-0.10, min(0.40, e / p)))
     return out
@@ -160,7 +190,7 @@ def blend(parts):
 
 
 def fund_valuation(method, holdings, px, divs, tnx, now):
-    """(score, parts) or (None, parts) when too little of the fund could be measured."""
+    """(score, parts, note); the score is None when too little of the fund could be measured."""
     f1 = lambda v: "–" if v is None else f"{v:.1f}"
     fp = lambda v: "–" if v is None else f"{v * 100:.2f}%"
     parts = []
@@ -170,17 +200,31 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
     s, avg = own_score(hist, cur, now) if enough else (None, None)
     note = "" if enough else f" · ข้อมูลไม่พอ (มีกำไรย้อนหลัง {count} หุ้น {cover * 100:.0f}% ของกอง)"
     w_pe = {FORWARD: 0.6, NORMAL: 0.4, YIELD: 0.3, INTL: 0.5, INCOME: 0.5}[method]
-    parts.append(part("P/E เทียบอดีตของกลุ่มเอง", f"{f1(cur if enough else None)} (ปกติ {f1(avg)})", s, w_pe, "ต่ำกว่าปกติ = ถูก" + note))
+    parts.append(part("P/E เทียบอดีตของกลุ่มเอง", f"{f1(cur if enough else None)} (ปกติ {f1(avg)})", s, w_pe,
+                      "ต่ำกว่าปกติ = ถูก · กำไรที่พุ่งผิดปกตินับแค่ 2 เท่าของเฉลี่ย 4 ปีก่อนหน้า" + note))
+    plain = []  # the same score without the cap on boom profits, to spot "cheap only because profits peak"
+    raw_hist, raw_cur, _, _ = fund_pe(holdings, "eyraw")
+    raw_s, raw_avg = own_score(raw_hist, raw_cur, now) if enough else (None, None)
+    plain.append((raw_s, w_pe))
 
     if method == NORMAL:
         h2, c2, cv2, n2 = fund_pe(holdings, "ey5")
         s2, a2 = own_score(h2, c2, now) if n2 >= 5 else (None, None)
         parts.append(part("ราคาเทียบกำไรเฉลี่ย 5 ปี", f"{f1(c2)} (ปกติ {f1(a2)})", s2, 0.6, "ใช้กำไรหลายปี กันกำไรช่วงบูมทำให้ดูถูก"))
     if method == FORWARD:
-        fw = [(h["weight"] if h["weight"] > 0 else 1.0, h["fpe"]) for h in holdings if h.get("fpe") and h["fpe"] > 0]
-        fpe = sum(w for w, _ in fw) / sum(w / p for w, p in fw) if len(fw) >= 6 else None
-        s2 = own_score([(t, v * FWD_RATIO) for t, v in hist], fpe, now)[0] if enough else None
-        parts.append(part("P/E ล่วงหน้า 1 ปี", f"{f1(fpe)} (ปกติ {f1(avg * FWD_RATIO if avg else None)})", s2, 0.4, "ใช้กำไรที่นักวิเคราะห์คาด"))
+        fw = [(h["weight"] if h["weight"] > 0 else 1.0, h["fey"]) for h in holdings if h.get("fey")]
+        full = sum(w for w, _ in fw)
+        ok = enough and len(fw) >= 6
+        fpe = full / sum(w * y[0] for w, y in fw) if ok else None
+        fraw = full / sum(w * y[1] for w, y in fw) if ok else None
+        s2 = own_score([(t, v * FWD_RATIO) for t, v in hist], fpe, now)[0] if ok else None
+        s2raw = own_score([(t, v * FWD_RATIO) for t, v in raw_hist], fraw, now)[0] if ok else None
+        # Two companies carrying the forecast far beyond their size: trust the forecast half as much.
+        top = sorted(((w * y[1], w) for w, y in fw), reverse=True)[:2]
+        narrow = ok and sum(e for e, _ in top) * fraw / full > max(0.4, 1.5 * sum(w for _, w in top) / full)
+        parts.append(part("P/E ล่วงหน้า 1 ปี", f"{f1(fpe)} (ปกติ {f1(avg * FWD_RATIO if avg else None)})", s2, 0.2 if narrow else 0.4,
+                          "ใช้กำไรที่นักวิเคราะห์คาด" + (" · ลดน้ำหนักครึ่งหนึ่ง เพราะกำไรกระจุกอยู่ใน 2 หุ้น" if narrow else "")))
+        plain.append((s2raw, 0.4))
     if method in (YIELD, INTL, INCOME):
         ys = yield_series(px, divs)
         y = usable_yield(ys, now)
@@ -195,7 +239,12 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
             cs = spread[-1][1] if spread and y is not None else None
             s3, a3 = own_score(spread, cs, now, log=False, floor=0.004, high_is_cheap=True)
             parts.append(part("ปันผลลบ yield พันธบัตร 10 ปี", f"{fp(cs)} (ปกติ {fp(a3)})", s3, 0.3, "ยิ่งต่ำกว่าปกติ ยิ่งแพงเมื่อเทียบพันธบัตร"))
-    return blend(parts), parts
+    val = blend(parts)
+    before = blend([{"score": a, "weight": w} for a, w in plain] + [p for p in parts if not p["label"].startswith("P/E")])
+    peak = val is not None and raw_s is not None and before - val >= 12 and before >= CHEAP
+    if raw_s is not None and s is not None and abs(raw_cur / cur - 1) >= 0.05:
+        parts.append(part("P/E จากกำไรล่าสุดตรงๆ", f"{f1(raw_cur)} (ปกติ {f1(raw_avg)})", raw_s, 0.0, "แสดงไว้เทียบ ไม่คิดคะแนน"))
+    return val, parts, PEAK_NOTE if peak else None
 
 
 def stock_valuation(h, peers_pe, now):

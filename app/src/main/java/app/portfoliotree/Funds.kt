@@ -180,7 +180,9 @@ data class EtfRow(
     /** Dividend group only: real 12-month yield, 5-year dividend growth, years paid out of the last 5. */
     val dyld: Double? = null, val dgrow: Double? = null, val dyears: Double? = null,
     /** Cheap (100) … dear (0) against the fund's own past, and the measures behind it (scripts/valuation.py). */
-    val valScore: Double? = null, val valParts: List<Factor> = emptyList()
+    val valScore: Double? = null, val valParts: List<Factor> = emptyList(),
+    /** Set when the fund only looks cheap because profits are unusually high right now. */
+    val warn: String? = null
 )
 
 data class FundScan(val rows: List<EtfRow>, val at: Long)
@@ -246,7 +248,7 @@ object FundStore {
                     r.optBoolean("intl", false),
                     r.optString("parent", ""),
                     r.dN("emaW"), r.dN("emaDistW"), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
-                    r.dN("val"), factorsOf(r.optJSONArray("valParts"))
+                    r.dN("val"), factorsOf(r.optJSONArray("valParts")), r.sN("warn")
                 )
             }
             val current = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }
@@ -266,7 +268,7 @@ object FundStore {
             o.putN("score", r.score); o.putN("err", r.err); o.put("other", r.other)
             o.putN("de", r.de); o.putN("margin", r.margin); o.putN("growth", r.growth); o.putN("fund", r.fund); o.putN("peRef", r.peRef)
             o.put("factors", toJson(r.factors))
-            o.putN("val", r.valScore); o.put("valParts", toJson(r.valParts))
+            o.putN("val", r.valScore); o.put("valParts", toJson(r.valParts)); o.putN("warn", r.warn)
             o.put("intl", r.intl)
             o.put("parent", r.parent)
             o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW)
@@ -781,7 +783,7 @@ object FundScanner {
             if (src == null || src.valScore == null || row.price == null) row else row.copy(
                 pe = src.pe, peRef = src.peRef, fund = src.fund, roe = src.roe, de = src.de, margin = src.margin, growth = src.growth,
                 ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW,
-                factors = src.factors, score = src.score, valScore = src.valScore, valParts = src.valParts, err = src.err
+                factors = src.factors, score = src.score, valScore = src.valScore, valParts = src.valParts, warn = src.warn, err = src.err
             )
         }
     }
@@ -923,7 +925,7 @@ object FundScanner {
                 val oldStock = old?.holdings.orEmpty().associateBy { it.sym }
                 val ref = if (row.parent.isNotEmpty() && row.parent != DIV_PARENT) ctryRef[row.alt] else secRef
                 row.copy(
-                    peRef = ref, valScore = old?.valScore, valParts = old?.valParts.orEmpty(), factors = old?.factors.orEmpty(),
+                    peRef = ref, valScore = old?.valScore, valParts = old?.valParts.orEmpty(), warn = old?.warn, factors = old?.factors.orEmpty(),
                     holdings = row.holdings.map { it.copy(valScore = oldStock[it.sym]?.valScore) },
                     err = row.err ?: if (old == null && FUND_ALL.none { it.sym == row.sym && it.isProxy() }) NO_VALUATION else null
                 ).let { it.copy(score = it.scoreFor(false)) }
@@ -1084,7 +1086,7 @@ private fun FactorCard(f: Factor) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(f.label + " · " + String.format(Locale.US, "%.0f%%", f.weight * 100), fontSize = 13.sp, color = F_MUTED)
+            Text(f.label + (if (f.weight > 0) " · " + String.format(Locale.US, "%.0f%%", f.weight * 100) else ""), fontSize = 13.sp, color = F_MUTED)
             Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(f.hint, fontSize = 11.sp, color = F_MUTED)
         }
@@ -1213,6 +1215,7 @@ private fun FundList(
                         )
                         Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund) + " · หนี้/ทุน " + (r.de?.let { String.format(Locale.US, "%.2f", it) } ?: "–"), fontSize = 12.sp, color = F_MUTED)
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                        if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
@@ -1234,6 +1237,7 @@ private fun FundList(
                         Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                         Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 12.sp, color = F_MUTED)
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                        if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
@@ -1260,6 +1264,7 @@ private fun FundList(
                             fontSize = 12.sp, color = F_MUTED
                         )
                         if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                        if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation())
                     ChartBtn(r.sym, r.sector)
@@ -1286,6 +1291,7 @@ private fun FundList(
                         fontSize = 12.sp, color = F_MUTED
                     )
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                    if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation())
                 ChartBtn(r.sym, r.sector)
@@ -1299,7 +1305,7 @@ private fun FundList(
                     "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ล่วงหน้า " +
                     "หุ้นในกอง: เทียบอดีตตัวเองครึ่งหนึ่ง เทียบเพื่อนในกองครึ่งหนึ่ง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield เทียบอดีต และดอกเบี้ยแท้จริง · " +
                     "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) · " +
-                    "ถ้าข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ และ BLS (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
+                    "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · ถ้าข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ และ BLS (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
             )
         }
@@ -1399,6 +1405,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             ValueTag(r.valuation())
             Text("อันดับ $rank จาก $total · คะแนนรวม " + fScore(r.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_BLUE, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             if (r.err != null) Text(r.err, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
+            if (r.warn != null) Text("⚠ " + r.warn, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(14.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(F_CARD).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -1510,6 +1517,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                     Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)) + " · " + r.valueLine(), fontSize = 12.sp, color = F_MUTED)
                     Text("คะแนนพื้นฐานงบการเงิน " + fScore(r.fund), fontSize = 12.sp, color = F_MUTED)
                     if (r.err != null) Text(r.err, fontSize = 11.sp, color = F_ORANGE)
+                    if (r.warn != null) Text("⚠ กำไรอาจพีค · หักออกจากคะแนนแล้ว", fontSize = 11.sp, color = F_ORANGE)
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation())
                 ChartBtn(r.sym, r.sector)
