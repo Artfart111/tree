@@ -516,11 +516,11 @@ def macro_factors(sym, kind, m, year=None):
         ser = ser_infl = m["over_inflation"].get(key, [])
         s = va.extra_yield_score(ser)
         out.append(va.part(f"Yield {name} หลังหักเงินเฟ้อระยะยาว", "–" if not ser else f"{ser[-1][1]:.2f}% ({cur:.2f}% − {cur - ser[-1][1]:.2f}%)", s, 0.55,
-                           "เทียบทุกเดือนตั้งแต่ปี 1985: ได้มากที่สุด = 100" + ("" if s is not None else fail("cpi"))))
+                           "เทียบทุกเดือนตั้งแต่ปี 2000: ได้มากที่สุด = 100" + ("" if s is not None else fail("cpi"))))
         ser = m["over_bills"].get(key, [])
         s = va.extra_yield_score(ser)
         out.append(va.part(f"Yield {name} ลบดอกเบี้ย 3 เดือน", pct(ser[-1][1] if ser else None), s, 0.30,
-                           "ส่วนที่ได้เพิ่มจากการถือยาว เทียบตั้งแต่ปี 1985" + ("" if s is not None else fail("bill"))))
+                           "ส่วนที่ได้เพิ่มจากการถือยาว เทียบตั้งแต่ปี 2000" + ("" if s is not None else fail("bill"))))
         vals = 2
         rl = m["real"].get(real_key)
         if rl is not None and cur is not None:
@@ -576,11 +576,12 @@ def load_macro():
     def rates(sym):  # very old Yahoo rate data was quoted x10
         return [(t, v / 10 if v > 20 else v) for t, v in history(sym, "10y", "1wk")]
 
-    def monthly_rates(sym):  # one value a month since 1985; the latest is today's
+    def monthly_rates(sym):  # one value a month since 2000, like gold; the latest is today's
         got = {}
         for t, v in history(sym, "max", "1mo"):
             d = time.gmtime(t + 3 * 86400)  # month bars start on the 1st, New York time
-            got[(d.tm_year, d.tm_mon)] = (t, v / 10 if v > 20 else v)
+            if d.tm_year >= 2000:  # the 1980s' extreme rates would make every later bond look dear
+                got[(d.tm_year, d.tm_mon)] = (t, v / 10 if v > 20 else v)
         return got
 
     m["y10"] = safe("y10", lambda: rates("^TNX"), [])
