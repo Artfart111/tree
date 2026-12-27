@@ -52,7 +52,7 @@ internal data class DemoHolding(
 internal data class DemoPortfolio(val holdings: List<DemoHolding>, val unfilled: List<String>, val belowScore: List<String> = emptyList())
 
 /** ETF style: score-driven. Only ETFs scoring at least this are held; weight grows with the score above it. */
-internal const val DEMO_MIN_ETF_SCORE = 60.0
+internal const val DEMO_MIN_ETF_SCORE = 50.0
 
 private class EtfCaps(val equity: Double, val sector: Double, val nonUs: Double, val gold: Double, val btc: Double, val bonds: Double)
 
@@ -265,7 +265,7 @@ private fun demoDivStocksPortfolio(mode: DemoMode, scan: FundScan?, weekly: Bool
 }
 
 /**
- * Custom style: the user only picks funds and stocks. ETFs need a score of 60+; stocks 70+ with fundamentals 50+.
+ * Custom style: the user only picks funds and stocks. ETFs need a score of 50+; stocks 70+ with fundamentals 50+.
  * Weight follows the score above the bar, capped per holding; the rest goes to bonds, then cash.
  */
 private fun demoCustomPortfolio(mode: DemoMode, scan: FundScan?, weekly: Boolean): DemoPortfolio {

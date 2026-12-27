@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['scripts/fund_scan.py', 'scripts/valuation.py']
+    paths: ['scripts/fund_scan.py', 'scripts/valuation.py', 'scripts/quality.py']
 
 permissions:
   contents: write

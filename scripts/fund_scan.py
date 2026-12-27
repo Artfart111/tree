@@ -15,6 +15,7 @@ from datetime import date, timedelta
 
 import yfinance as yf
 
+import quality as qa
 import valuation as va
 
 SECTORS = [
@@ -104,16 +105,6 @@ def row_ema(r):
     """Weekly EMA200 when it exists (the app's default), otherwise daily."""
     w = r.get("emaDistW")
     return ema_score(w, True) if w is not None else ema_score(r.get("emaDist"))
-
-
-def fund_score(de, margin, growth, roe):
-    parts = [p for p in (
-        None if de is None else clamp01((2.0 - de) / 2.0),
-        None if margin is None else clamp01(margin / 0.40),
-        None if growth is None else clamp01((growth + 0.20) / 0.70),
-        None if roe is None else clamp01(roe / 0.40),
-    ) if p is not None]
-    return sum(parts) / len(parts) * 100 if parts else None
 
 
 def mix(parts):
@@ -225,16 +216,61 @@ def fetch_stock(sym):
     pe = num(i.get("trailingPE")) or num(i.get("forwardPE"))
     roe = num(i.get("returnOnEquity"))
     de = num(i.get("debtToEquity"))
-    # Banks and insurers borrow as their business, so debt/equity says nothing about them.
-    de = de / 100 if de is not None and i.get("sector") != "Financial Services" else None
+    de = de / 100 if de is not None else None
+    if (i.get("industry") or "").startswith(qa.BANKLIKE):
+        de = None  # borrowing is their business; judged on equity/assets below
     margin = num(i.get("profitMargins"))
     growth = num(i.get("earningsGrowth"))
-    f = fund_score(de, margin, growth, roe)
     eps = reported_eps(sym)
+    nets, revs, eq_assets = statements(sym, i.get("industry"))
+    dl, dv, ds = qa.debt(i.get("industry"), de, num(i.get("totalDebt")), num(i.get("totalCash")), num(i.get("ebitda")), eq_assets)
+    f, med, up_share, qtext = qa.quality(qa.yearly_eps(eps), nets, revs, margin, roe, ds)
     return {"ey": va.ey_series(wpx, eps, steady=True), "eyraw": va.ey_series(wpx, eps), "ey5": va.ey_series(wpx, eps, 5),
             "fey": va.forward_ey(wpx, eps, num(i.get("forwardPE"))),
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
-            "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w}
+            "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
+            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv}
+
+
+def statements(sym, industry):
+    """Yearly net profit and revenue (oldest first, about 4 years), and equity/assets for banks and insurers."""
+    nets, revs, ratio = [], [], None
+    for attempt in range(2):
+        try:
+            t = yf.Ticker(sym)
+            inc = t.income_stmt
+            for c in sorted(inc.columns):
+                n, v = (num(inc.at[k, c]) if k in inc.index else None for k in ("Net Income", "Total Revenue"))
+                if n is not None:
+                    nets.append(n)
+                    revs.append(v)
+            if (industry or "").startswith(qa.BANKLIKE):
+                bs = t.balance_sheet
+                for c in sorted(bs.columns, reverse=True):
+                    e, a = (num(bs.at[k, c]) if k in bs.index else None for k in ("Stockholders Equity", "Total Assets"))
+                    if e is not None and a:
+                        ratio = e / a
+                        break
+            return nets, revs, ratio
+        except Exception as ex:  # noqa: BLE001
+            print(f"  statements {sym}: {ex}", file=sys.stderr)
+            nets, revs = [], []
+        time.sleep(2)
+    return nets, revs, ratio
+
+
+def fund_debt(hs):
+    """The debt yardstick most of the fund uses, averaged by weight, as ready text."""
+    by = {}
+    for h in hs:
+        m = re.match(r"-?[\d.]+", h.get("debt") or "")
+        if h.get("debtLabel") and m:
+            by.setdefault(h["debtLabel"], []).append((h["weight"] if h["weight"] > 0 else 1.0, float(m.group())))
+    if not by:
+        return None, None
+    k = max(by, key=lambda x: sum(a for a, _ in by[x]))
+    v = sum(a * b for a, b in by[k]) / sum(a for a, _ in by[k])
+    return k, f"{v:.1f}%" if k == "ทุน/สินทรัพย์" else f"{v:.2f} เท่า"
 
 
 def pe_agg(hs):
@@ -351,7 +387,8 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
         "yld": yld, "expense": exp, "score": None, "holdings": holdings,
         "err": NO_DATA if val is None and not other and not kind.startswith("proxy:") else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
-        "growth": weighted(holdings, "growth"), "fund": fund, "peRef": None, "factors": [],
+        "growth": weighted(holdings, "growth"), "fund": fund,
+        "growthMed": weighted(holdings, "growthMed"), "upShare": weighted(holdings, "upShare"), **dict(zip(("debtLabel", "debt"), fund_debt(holdings))), "peRef": None, "factors": [],
         "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
         **dict(zip(("dyld", "dgrow", "dyears"), div_stats(sym, price) if parent == DIV_PARENT and kind != "ref" else (None, None, None))),
     }
@@ -545,7 +582,7 @@ def main():
         k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
         src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
         if src and src.get("score") is not None and r.get("price") is not None:
-            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "warn", "err", "score"):
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "warn", "err", "score"):
                 r[f] = src.get(f)
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:

@@ -1,5 +1,6 @@
 """python scripts/test_valuation.py — checks the valuation maths on made-up data (no network)."""
 import math
+import quality as qa
 import valuation as va
 
 NOW = 1.79e9
@@ -60,4 +61,17 @@ v, parts, warn = va.fund_valuation(va.FORWARD, rest + [chip], wob, [], [], NOW)
 assert warn and parts[1]["weight"] == 0.2 and parts[-1]["weight"] == 0.0 and parts[-1]["score"] > parts[0]["score"]
 v, parts, warn = va.fund_valuation(va.FORWARD, rest, wob, [], [], NOW)
 assert warn is None and parts[1]["weight"] == 0.4
+# Quality: steady growth beats one spectacular year
+flat4, rev4 = [10, 11, 12, 13], [100, 104, 108, 112]
+steady = qa.quality([1, 1.12, 1.25, 1.4, 1.57, 1.76, 1.97, 2.2, 2.46], flat4, rev4, 0.12, 0.2, 0.5)
+spike = qa.quality([1, 0.9, 1.0, 0.8, 0.9, 1.0, 0.9, 1.0, 3.0], [9, 10, 9, 30], rev4, 0.27, 0.4, 0.5)
+assert steady[0] > spike[0] + 25, (steady, spike)
+young = qa.quality([0.1, 0.5, 2.0], [1, 5, 20], [50, 60, 80], 0.25, 0.4, 1.0)
+assert young[0] <= 50 and "ประวัติสั้น" in young[3]
+assert qa.quality([], [], [], 0.2, 0.2, 1.0)[0] is None
+near(qa.quality([1, 2, 1.98, 3, 4, 5, 6, 7, 8], flat4, rev4, 0.1, 0.1, 1)[2], 1.0, 0.001)  # a 1% dip counts as steady
+assert qa.debt("Banks - Regional", 5.0, 1, 1, None, 0.08)[:2] == ("ทุน/สินทรัพย์", "8.0%")
+assert qa.debt("Restaurants", None, 50, 2, 16, None)[1] == "3.0 เท่า"       # negative book equity
+assert qa.debt("Travel Services", None, 5, 9, 16, None)[2] == 1.0
+assert qa.debt("Software", 0.5, 5, 9, 16, None)[0] == "หนี้/ทุน"
 print("all valuation tests passed")
