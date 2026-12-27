@@ -40,4 +40,9 @@ v, parts = va.fund_valuation(va.INTL, hold[:1], px, [], [], NOW); assert v is No
 v, parts = va.fund_valuation(va.YIELD, hold, px, divs, [(t, 4.0) for t, _ in px], NOW); near(v, 50); assert len(parts) == 3
 loss = [{"weight": 0.1, "ey": va.ey_series(px, [(t, -1.0) for t, _ in q])}] + hold
 assert va.fund_pe(loss, "ey")[1] > 20                         # a loss-making holding makes the fund dearer
+base = [(i, 1.0, 1.0) for i in range(12)]
+assert va.clean_eps(base + [(12, -20.0, 0.9)])[-1][1] == 0.9    # write-down left out
+assert va.clean_eps(base + [(12, 9.0, 8.0)])[-1][1] == 9.0      # a boom analysts expected is kept
+assert va.clean_eps(base + [(12, 0.5, 0.1)])[-1][1] == 0.5      # ordinary surprise is kept
+assert va.clean_eps(base + [(12, 7.0, None)])[-1][1] == 7.0
 print("all valuation tests passed")

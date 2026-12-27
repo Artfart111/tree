@@ -157,15 +157,15 @@ def reported_eps(sym):
     """[(report time, EPS without one-off items)], oldest first, about 14 years."""
     for attempt in range(2):
         try:
-            q = yf.Ticker(sym).get_earnings_dates(limit=60)["Reported EPS"].dropna()
+            q = yf.Ticker(sym).get_earnings_dates(limit=60).dropna(subset=["Reported EPS"])
             got = {}
-            for t, v in q.items():
-                got[t.timestamp()] = float(v)
+            for t, row in q.iterrows():
+                got[t.timestamp()] = (float(row["Reported EPS"]), num(row.get("EPS Estimate")))
             out = []
             for t in sorted(got):  # the same report is sometimes listed twice a few days apart
                 if not out or t - out[-1][0] > 20 * 86400:
-                    out.append((t, got[t]))
-            return out
+                    out.append((t, *got[t]))
+            return va.clean_eps(out)
         except Exception as e:  # noqa: BLE001
             print(f"  eps {sym}: {e}", file=sys.stderr)
         time.sleep(2)

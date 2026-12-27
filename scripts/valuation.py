@@ -49,6 +49,18 @@ def monthly(px):
     return px[::-1][::4][::-1]
 
 
+def clean_eps(rows):
+    """[(time, reported, estimate)] -> [(time, EPS)]. Yahoo sometimes lists a quarter with one-off gains or write-downs;
+    analysts leave those out, so a report far from the estimate AND large for the company is replaced by the estimate."""
+    out = []
+    for i, (t, rep, est) in enumerate(rows):
+        near = sorted(abs(r) for _, r, _ in rows[max(0, i - 8):i + 9])
+        usual = near[len(near) // 2]
+        gap = abs(rep - est) if est is not None else 0
+        out.append((t, est if est is not None and gap > 1.5 * abs(est) and gap > usual else rep))
+    return out
+
+
 def reports_per_year(eps):
     """4 for quarterly reporters, 2 for half-yearly ones (common in Europe, Hong Kong and Australia), 1 for yearly."""
     gaps = sorted(b[0] - a[0] for a, b in zip(eps[-13:], eps[-12:]))
