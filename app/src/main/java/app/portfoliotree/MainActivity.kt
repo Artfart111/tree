@@ -494,14 +494,15 @@ fun TopCard(vm: PTViewModel) {
     val tradingDay = s.quotes.values.map { it.tradingDay }.filter { it.isNotEmpty() }.maxOrNull()
     val up = pct >= 0
 
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f), contentColor = MaterialTheme.colorScheme.onSurface)) {
         Column(Modifier.padding(12.dp).fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(usd(total), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text(
                         (if (up) "▲ " else "▼ ") + usd(Math.abs(chg)) + " (" + pctText(pct) + ")  " + mood.emoji + " " + mood.label,
-                        color = if (up) Color(0xFF13795B) else Color(0xFFB42318), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                        color = if (isSystemInDarkTheme()) (if (up) Color(0xFF5FD3A6) else Color(0xFFFF9C8F)) else if (up) Color(0xFF13795B) else Color(0xFFB42318),
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
                 AppButton({ vm.refresh(2 * 60_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }

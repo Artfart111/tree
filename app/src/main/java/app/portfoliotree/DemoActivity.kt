@@ -328,7 +328,8 @@ private fun DemoScreen(activity: DemoActivity) {
                     Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(styleLine(style), style = MaterialTheme.typography.bodySmall)
                 }
-                InfoButton("กติกา", styleRules(style) + commonRules)
+                InfoButton("กติกา", styleRules(style) + commonRules +
+                    if (portfolio.belowScore.isEmpty()) emptyList() else listOf("ไม่ถือตอนนี้" to portfolio.belowScore.joinToString()))
             }
             if (scanBusy) Text(scanStatus ?: "กำลังโหลดคะแนนสินทรัพย์", style = MaterialTheme.typography.bodySmall)
             else if (scan == null && scanStatus != null) Text(scanStatus.orEmpty(), style = MaterialTheme.typography.bodySmall)
@@ -337,7 +338,7 @@ private fun DemoScreen(activity: DemoActivity) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             if (portfolio.belowScore.isNotEmpty()) {
-                Text("ไม่ถือ (คะแนนไม่ถึงเกณฑ์): ${portfolio.belowScore.joinToString()}",
+                Text("คะแนนไม่ถึงเกณฑ์ ${portfolio.belowScore.size} รายการ",
                     style = MaterialTheme.typography.bodySmall)
             }
             DemoDonut(summaryGroup, group) { selected -> group = if (group == selected) null else selected }
