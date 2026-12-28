@@ -9,7 +9,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-RULES = "2026-12-28"
+RULES = "2026-12-28b"
 HEAD = ["date", "rules", "kind", "symbol", "price", "value_score", "quality_score", "total_score"]
 
 

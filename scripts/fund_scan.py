@@ -11,7 +11,7 @@ import re
 import sys
 import time
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import yfinance as yf
 
@@ -70,6 +70,9 @@ DIVIDEND = [
     ("IAUI", "Income", "ทอง + ออปชันรับรายได้", "proxy:GLD"),
     ("QQQ", "อ้างอิง", "Nasdaq-100 (วัดความถูกแพงของ GPIQ)", "ref"),
 ]
+
+
+TOP = 15  # holdings per fund where the fund company publishes its list; Yahoo itself only ever gives 10
 
 
 def num(x):
@@ -369,6 +372,60 @@ def div_stats(sym, price):
         return None, None, None
 
 
+def spdr_list(sym):
+    """[(symbol, name, weight)] and the date from State Street's daily holdings file."""
+    import openpyxl
+    u = f"https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{sym.lower()}.xlsx"
+    raw = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read()
+    rows = [list(r) for r in openpyxl.load_workbook(io.BytesIO(raw)).active.iter_rows(values_only=True)]
+    at = next(i for i, r in enumerate(rows) if "Ticker" in r and "Weight" in r)
+    asof = next(re.search(r"\d{1,2}-[A-Z][a-z]{2}-\d{4}", str(c)) for r in rows[:at] for c in r if "As of" in str(c))
+    t, n, w = (rows[at].index(k) for k in ("Ticker", "Name", "Weight"))
+    return [(r[t], r[n], (num(r[w]) or 0) / 100) for r in rows[at + 1:] if len(r) > max(t, n, w)], datetime.strptime(asof.group(), "%d-%b-%Y").date()
+
+
+def invesco_list(sym):
+    """The same from Invesco."""
+    u = f"https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/{sym}/holdings/fund?idType=ticker&interval=monthly&productType=ETF"
+    d = json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read())
+    return ([(h.get("ticker"), h.get("issuerName"), (num(h.get("percentageOfTotalNetAssets")) or 0) / 100) for h in d["holdings"]],
+            date.fromisoformat(d["effectiveDate"]))
+
+
+def clean_holdings(rows, asof, yahoo, today):
+    """The TOP largest stocks, or None when the list is old, incomplete or does not look like the same fund as Yahoo's."""
+    if (today - asof).days > 45:
+        return None
+    best = {}
+    for s, name, w in rows:
+        s = str(s or "").strip().replace(".", "-").replace("/", "-")
+        if re.fullmatch(r"[A-Z]{1,5}(-[A-Z])?", s) and s not in CASH_LINES and w > 0:
+            best[s] = (s, str(name or s).strip(), w)
+    top = sorted(best.values(), key=lambda x: -x[2])[:TOP]
+    if len(top) < TOP or not 0.25 <= sum(x[2] for x in top) <= 1.0:
+        return None
+    if yahoo and len({x[0] for x in top} & set(yahoo)) < 0.7 * len(yahoo):
+        return None
+    return top
+
+
+def company_holdings(sym, yahoo):
+    """TOP holdings from the fund company's own list; None means use Yahoo's 10."""
+    read = spdr_list if sym in {s for s, _, _ in SECTORS} else invesco_list if sym == "QQQ" else None
+    if read is None:
+        return None
+    for attempt in range(3):
+        try:
+            got = clean_holdings(*read(sym), yahoo, date.today())
+            if got is None:
+                print(f"  holdings {sym}: company list not usable, keeping Yahoo's", file=sys.stderr)
+            return got
+        except Exception as e:  # noqa: BLE001
+            print(f"  holdings {sym}: {e!r}", file=sys.stderr)
+            time.sleep(5 * (attempt + 1))
+    return None
+
+
 def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     idx = sym
     if sym == "SET50":
@@ -399,10 +456,10 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     elif not other and not kind.startswith("proxy:"):
         try:
             fd = yf.Ticker(sym).funds_data
-            th = fd.top_holdings
-            for s, row in list(th.iterrows())[:10]:
-                if str(s) not in CASH_LINES:
-                    holdings.append(stock(fix_symbol(str(s)), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0))
+            top = [(fix_symbol(str(s)), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0)
+                   for s, row in list(fd.top_holdings.iterrows())[:10] if str(s) not in CASH_LINES]
+            for s, name, w in company_holdings(sym, [t[0] for t in top]) or top:
+                holdings.append(stock(s, name, w))
             eh = fd.equity_holdings.iloc[:, 0]
             whole = va.whole_fund({"pe": num(eh.get("Price/Earnings")), "pb": num(eh.get("Price/Book")), "pcf": num(eh.get("Price/Cashflow"))})
         except Exception as ex:  # noqa: BLE001

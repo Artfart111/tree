@@ -1711,7 +1711,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     MetricRow({ Metric("P/E ทั้งกอง", fNum(r.pe), "จากหุ้นทุกตัวในกอง", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ไว้เทียบ", it) })
                     MetricRow({ Metric("กำไรปีล่าสุด", fPct(r.growth), "เทียบปีก่อน", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
                 }
-                SectionHead("หุ้นท็อป 10 ในกอง", "")
+                SectionHead(if (r.holdings.isEmpty()) "หุ้นในกอง" else "หุ้นท็อป ${r.holdings.size} ในกอง", "")
                 if (r.holdings.isEmpty()) Text("ยังไม่มีรายชื่อหุ้น ลองรีเฟรชอีกครั้งภายหลัง", fontSize = 13.sp, color = F_MUTED)
             }
         }
@@ -1735,7 +1735,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                 emaLabel(weekly, parent.emaDistW != null) + " " + fPct(parent.distFor(weekly)) + " · " + parent.valueLine(),
                 fontSize = 13.sp, color = F_MUTED
             )
-            AppButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป 10 ของทั้งกอง " + parent.sym + " ›") }
+            AppButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป " + (if (parent.holdings.isEmpty()) "" else "${parent.holdings.size} ") + "ของทั้งกอง " + parent.sym + " ›") }
             if (countries.isEmpty()) Text("ยังไม่มีข้อมูลประเทศ แตะรีเฟรชในหน้าหลัก", fontSize = 13.sp, color = F_MUTED)
         }
         regions.forEach { (reg, rows) ->
