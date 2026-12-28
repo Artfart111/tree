@@ -112,12 +112,12 @@ pick=lambda d,ss:{s:d[s] for s in ss}
 val=comb([(O10,.7),(peer,.3)],US)
 base={s:set(val[s])&set(EM[s])&set(MO[s])&set(QU[s]) for s in US}
 only=lambda d,ss=US:{s:{m:d[s][m] for m in base[s] if m in d[s]} for s in ss}
-for n,d in (("own past, floor .10 (app)",O10),("own past, floor .20",O20),("own past 5y only",O5),("own past, plain profits",OR),("own past, 5y avg profits",O5E),("peers only",peer),("APP VALUATION 70/30",val),("50/50 own/peers",comb([(O10,.5),(peer,.5)],US)),("30/70 own/peers",comb([(O10,.3),(peer,.7)],US)),
- ("EMA200 below=good (app)",EM),("EMA200 above=good",{s:{m:100-v for m,v in EM[s].items()} for s in US}),("momentum 12m",MO),("quality (history part)",QU),
- ("APP TOTAL 60/25/15",comb([(val,.60),(QU,.25),(EM,.15)],US)),("val70 qual30",comb([(val,.7),(QU,.3)],US)),("val50 qual50",comb([(val,.5),(QU,.5)],US)),("val60 qual25 mom15",comb([(val,.6),(QU,.25),(MO,.15)],US)),("val40 qual30 mom30",comb([(val,.4),(QU,.3),(MO,.3)],US))):
-    evaluate(n,only(d),GA,20)
-print("\n## STOCKS FOREIGN")
-for n,d in (("own past (app)",O10),("own past floor .20",O20),("EMA below=good",EM),("momentum",MO),("quality",QU),("APP TOTAL",comb([(O10,.60),(QU,.25),(EM,.15)],FO))): evaluate(n,pick(d,FO),GA,20)
+def mixes(v,q,e,ss):
+    inv={k:{m:100-x for m,x in e[k].items()} for k in ss}
+    return [(f"EMA {int(w*100)}% below=good",comb([(v,.85-w+0.0 if 0 else (1-w)*.60/.85),(q,(1-w)*.25/.85),(e,w)] if w else [(v,.60),(q,.25)],ss)) for w in (0,.15,.30,.45,.60)]+[(f"EMA {int(w*100)}% above=good",comb([(v,(1-w)*.60/.85),(q,(1-w)*.25/.85),(inv,w)],ss)) for w in (.15,.30,.45)]
+for n,d in mixes(val,QU,EM,US): evaluate("US "+n,only(d),GA,20)
+fb={s:set(O10[s])&set(QU[s])&set(EM[s]) for s in FO}
+for n,d in mixes(O10,QU,EM,FO): evaluate("FOREIGN "+n,{s:{m:d[s][m] for m in fb[s] if m in d[s]} for s in FO},GA,20)
 # ---------- sector funds
 print("\n## SECTORS (today's top 10 held throughout)")
 tnx=[(t,v/10 if v>20 else v) for t,v in px("^TNX",False)]
@@ -164,26 +164,4 @@ for s in SEC:
         if len(z)>=5: fund[s][m]=sum(a*b for a,b in z)/sum(a for a,_ in z)
 bs={s:set(app[s])&set(E[s])&set(MS[s])&set(fund[s])&set(rl[s]) for s in SEC}
 ob=lambda d:{s:{m:d[s][m] for m in bs[s] if m in d[s]} for s in SEC}
-for n,d in (("P/E own past floor .08",A),("P/E own past floor .15",A15),("P/E own past floor .25",A25),("P/E plain profits",pesc(PR,.08)),("5y avg profits own past",B),("dividend yield own past",DV),("P/E relative to market, own past",rl),("P/E level against market",lvl),("APP-LIKE VALUATION (no fwd P/E)",app),("app + relative 50/50",comb([(app,.5),(rl,.5)],SEC)),
-  ("EMA below=good (app)",E),("momentum",MS),("quality of holdings",fund),("APP TOTAL",comb([(app,.6),(fund,.25),(E,.15)],SEC)),("val60 qual25 mom15",comb([(app,.6),(fund,.25),(MS,.15)],SEC))): evaluate(n,ob(d),FA,8)
-# each fund against its own history: does cheap beat dear in absolute terms?
-print("\n## label against what the same fund did next (total return per year)")
-for s in SEC:
-    out=[]
-    for n,yr in ((13,1),(39,3)):
-        q=[(v,fwd(FA[s],m,n)) for m,v in app[s].items()]; q=[(v,(1+r)**(1/yr)-1) for v,r in q if r is not None]
-        for k,lo,hi in (("cheap",60,101),("mid",40,60),("dear",-1,40)):
-            z=[r for v,r in q if lo<=v<hi]; out.append(f"{k} {100*sum(z)/len(z):+5.1f}% n{len(z)}" if z else k+" -")
-    print("  ",s,"1y:",*out[:3],"| 3y:",*out[3:])
-allv=[v for s in SEC for v in app[s].values()]; print("share cheap/mid/dear",[round(100*sum(lo<=v<hi for v in allv)/len(allv)) for lo,hi in((60,101),(40,60),(-1,40))])
-for fl,d in ((.08,A),(.15,A15),(.25,A25)):
-    v=[x for s in SEC for x in d[s].values()]; print("floor",fl,[round(100*sum(lo<=x<hi for x in v)/len(v)) for lo,hi in((60,101),(40,60),(-1,40))],"now",{s:round(d[s][max(d[s])]) for s in SEC})
-print("relative to market now",{s:round(rl[s][max(rl[s])]) for s in SEC}); print("level vs market now",{s:round(lvl[s][max(lvl[s])]) for s in SEC})
-# currency check: scoring P/E against the P/E shown
-print("\n## scoring P/E / shown P/E far apart")
-for r in live["rows"]:
-    for h in r["holdings"]:
-        s=h["sym"]
-        if s in EYR and EYR[s] and h.get("pe"):
-            e=EYR[s][max(EYR[s])][1]; c=EY[s][max(EY[s])][1]
-            if e>0 and not 0.7<(1/e)/h["pe"]<1.4: print(f"  {r['sym']}/{s} shown {h['pe']:.1f} plain {1/e:.1f} capped {1/c if c>0 else 0:.1f}")
+for n,d in mixes(app,fund,E,SEC): evaluate("SECTOR "+n,ob(d),FA,8)
