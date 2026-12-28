@@ -5,8 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1106,7 +1105,7 @@ private fun fTime(t: Long): String =
 class FundsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        lightEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = F_NAVY, background = F_BG, surface = F_BG)) {
                 Surface(Modifier.fillMaxSize(), color = F_BG) {
@@ -1204,19 +1203,27 @@ private fun ScoreCol(score: Double?, value: Double?, loss: Boolean = false, weak
     Column(horizontalAlignment = Alignment.CenterHorizontally) { ScoreChip(score); ValueTag(value, loss, weak) }
 }
 
+/** Marks a number whose meaning opens when tapped. */
+private fun tapLabel(label: String, open: Boolean) = label + if (open) "  ▴" else "  ⓘ"
+
+@Composable
+private fun Chevron() = Text("›", fontSize = 20.sp, color = F_MUTED, modifier = Modifier.padding(start = 8.dp))
+
 @Composable
 private fun FactorCard(f: Factor) {
+    var open by remember(f.label) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+            .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { open = !open }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(f.label + (if (f.weight > 0) " · " + String.format(Locale.US, "%.0f%%", f.weight * 100) else ""), fontSize = 13.sp, color = F_MUTED)
+            Text(tapLabel(f.label + (if (f.weight > 0) " · " + String.format(Locale.US, "%.0f%%", f.weight * 100) else ""), open), fontSize = 13.sp, color = F_MUTED)
             Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-            Text(f.hint, fontSize = 11.sp, color = F_MUTED)
+            if (open) Text(f.hint, fontSize = 12.sp, color = F_MUTED)
         }
-        if (f.weight > 0 || f.score != null) ScoreChip(f.score)
+        if (f.weight > 0) ScoreChip(f.score)
     }
 }
 
@@ -1239,26 +1246,26 @@ private fun WarnLines(err: String?, warn: String?, single: Boolean) {
     if (single) Text("วัดได้ตัวเดียว", fontSize = 11.sp, color = F_MUTED)
 }
 
-/** One explained number inside an opened stock card. */
+/** One number inside an opened stock card; its meaning shows when tapped. */
 @Composable
 private fun ExplainRow(label: String, value: String?, meaning: String) {
     if (value == null) return
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    var open by remember(label) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(label, fontSize = 13.sp, color = F_INK)
-            Text(meaning, fontSize = 11.sp, color = F_MUTED)
+            Text(tapLabel(label, open), fontSize = 13.sp, color = F_INK)
+            if (open) Text(meaning, fontSize = 12.sp, color = F_MUTED)
         }
         Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
     }
 }
 
-/** Short stock card: name, quality and growth. Tapping opens every number with a one-line meaning. */
 @Composable
 private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, open: Boolean, onToggle: () -> Unit) {
     val growth = qualityPart(h.quality, "โตสม่ำเสมอ")
     Column(
         Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-            .clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 10.dp)
+            .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
@@ -1305,10 +1312,14 @@ private fun EtfRow.valueLine(): String = valParts.firstOrNull()?.takeIf { it.sco
 
 /** Section title that folds and unfolds its list when tapped. */
 @Composable
-private fun FoldHead(title: String, hint: String, count: Int, open: Boolean, onToggle: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(top = 14.dp, bottom = 8.dp)) {
-        Text((if (open) "▾ " else "▸ ") + title + (if (open) "" else " ($count)"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
-        Text(hint, fontSize = 12.sp, color = F_MUTED)
+private fun FoldHead(title: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp).clip(RoundedCornerShape(12.dp)).background(F_GRAY_BG)
+            .border(1.dp, TAP_EDGE, RoundedCornerShape(12.dp)).clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title + " ($count)", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
+        Text(if (open) "▴" else "▾", fontSize = 16.sp, color = F_INK)
     }
 }
 
@@ -1332,7 +1343,17 @@ private fun FundList(
         folded = if (k in folded) folded - k else folded + k
         FundStore.setFolds(ctx, folded)
     }
+    val version = remember { AppUpdate.versionName(ctx) }
+    var update by remember { mutableStateOf<AppUpdate.Release?>(null) }
+    LaunchedEffect(Unit) { update = AppUpdate.newer(ctx) }
     val customRows = scan?.rows?.filter { it.parent == CUSTOM_PARENT } ?: emptyList()
+    var removing by remember { mutableStateOf<EtfRow?>(null) }
+    removing?.let { r ->
+        ConfirmDialog("เอา ${r.sym} ออก?", "เพิ่มกลับได้ภายหลัง", "เอาออก", danger = true, onClose = { removing = null }) {
+            FundScanner.removeCustom(ctx, r.sym)
+            onCustomChanged()
+        }
+    }
     if (showAdd) AddCustomDialog(ctx, onClose = { showAdd = false }, onAdded = onCustomChanged)
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val divRows = scan?.rows?.filter { it.parent == DIV_PARENT && it.sym !in DIV_HIDDEN }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
@@ -1343,14 +1364,25 @@ private fun FundList(
                 Column(Modifier.weight(1f)) {
                     Text("สแกนกองทุน ETF", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
                     Text(
-                        if (scan != null) "อัปเดต " + fTime(scan.at) + " · อัปเดตเองทุก 12 ชม." else "ยังไม่มีข้อมูล",
+                        (if (scan != null) "ข้อมูล " + fTime(scan.at) else "ยังไม่มีข้อมูล") + " · แอป v" + version,
                         fontSize = 12.sp, color = F_MUTED
                     )
                 }
-                TextButton(onRefresh, enabled = !busy) { Text(if (busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+                AppButton(onRefresh, enabled = !busy) { Text(if (busy) "กำลังโหลด…" else "↻ รีเฟรช") }
             }
-            TextButton(onClick = { ctx.startActivity(android.content.Intent(ctx, DemoActivity::class.java)) }) {
-                Text("เดโมเทรด")
+            update?.let { u ->
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(F_BLUE_BG)
+                        .padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("มีเวอร์ชันใหม่ 1.0.${u.number}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_BLUE, modifier = Modifier.weight(1f))
+                    AppButton({ AppUpdate.open(ctx, u) }) { Text("โหลด") }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton({ ctx.startActivity(android.content.Intent(ctx, DemoActivity::class.java)) }, Modifier.weight(1f)) { Text("เดโมเทรด ›") }
+                InfoButton("วิธีคิดคะแนน", SCORE_HELP, Modifier.weight(1f))
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
@@ -1359,10 +1391,6 @@ private fun FundList(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(if (weekly) "EMA200 รายสัปดาห์" else "EMA200 รายวัน", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
-                    Text(
-                        if (weekly) "เหมาะกับถือยาว · ตัวที่แท่งสัปดาห์ไม่ถึง 200 จะใช้รายวันและบอกไว้" else "ปิดสวิตช์ = ใช้กราฟรายวัน",
-                        fontSize = 11.sp, color = F_MUTED
-                    )
                 }
                 Switch(checked = weekly, onCheckedChange = onWeekly)
             }
@@ -1373,17 +1401,17 @@ private fun FundList(
                 Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
                     CircularProgressIndicator(color = F_NAVY)
                 }
-                Text("ปกติโหลดเสร็จในไม่กี่วินาที ถ้าข้อมูลบนคลาวด์ยังไม่พร้อม แอปจะดึงเองซึ่งใช้เวลาราว 5–8 นาที", fontSize = 12.sp, color = F_MUTED)
+                Text("ปกติไม่กี่วินาที ถ้านานกว่านั้นแอปกำลังดึงเอง ราว 5–8 นาที", fontSize = 12.sp, color = F_MUTED)
             }
         }
         if (rows.isNotEmpty()) {
             item {
-                FoldHead("คะแนนรวมสูงสุด · ท็อป 3", "แตะเพื่อดูหุ้นในกอง", minOf(3, rows.size), isOpen("top3")) { toggle("top3") }
+                FoldHead("คะแนนรวมสูงสุด · ท็อป 3", minOf(3, rows.size), isOpen("top3")) { toggle("top3") }
                 if (isOpen("top3")) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rows.take(3).forEachIndexed { i, r ->
                         Column(
                             Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(F_CARD)
-                                .clickable { onOpen(r.sym) }.padding(12.dp),
+                                .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1397,18 +1425,18 @@ private fun FundList(
                             Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_BLUE)
                             ValueTag(r.valuation(), weak = weakBargain(r.valuation(), r.fund))
-                            Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
+                            Text(r.sym + " · " + r.alt + "  ›", fontSize = 12.sp, color = F_MUTED)
                             Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 11.sp, color = F_MUTED)
                         }
                     }
                 }
-                FoldHead("อันดับทุกอุตสาหกรรม", "คะแนนรวม มาก → น้อย", rows.size, isOpen("rank")) { toggle("rank") }
+                FoldHead("อันดับทุกอุตสาหกรรม", rows.size, isOpen("rank")) { toggle("rank") }
             }
             items(if (isOpen("rank")) rows else emptyList(), key = { it.sym }) { r ->
                 val rank = rows.indexOf(r) + 1
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
@@ -1420,16 +1448,17 @@ private fun FundList(
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
+                    Chevron()
                 }
             }
         }
         if (others.isNotEmpty()) {
-            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", "เทียบกับอดีตของตัวเอง", others.size, isOpen("other")) { toggle("other") } }
+            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", others.size, isOpen("other")) { toggle("other") } }
             items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
                 val rank = others.indexOf(r) + 1
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
@@ -1440,16 +1469,17 @@ private fun FundList(
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
+                    Chevron()
                 }
             }
         }
         if (divRows.isNotEmpty()) {
-            item { FoldHead("ปันผล & Income", "เน้นเงินปันผล", divRows.size, isOpen("div")) { toggle("div") } }
+            item { FoldHead("ปันผล & Income", divRows.size, isOpen("div")) { toggle("div") } }
             items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
                 val rank = divRows.indexOf(r) + 1
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
@@ -1461,18 +1491,19 @@ private fun FundList(
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
+                    Chevron()
                 }
             }
         }
         item {
-            FoldHead("หุ้นและ ETF ที่เลือกเอง", "ตัวที่อยู่ในหน้าหลักได้คะแนนเท่ากัน · แตะเพื่อดูไส้ใน", customRows.size, isOpen("custom")) { toggle("custom") }
-            TextButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
-            if (customRows.isEmpty() && isOpen("custom")) Text("ยังไม่มีรายการ กด + แล้วพิมพ์ชื่อหรือสัญลักษณ์ เช่น IHAK, VOO, AAPL", fontSize = 12.sp, color = F_MUTED)
+            FoldHead("หุ้นและ ETF ที่เลือกเอง", customRows.size, isOpen("custom")) { toggle("custom") }
+            AppButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
+            if (customRows.isEmpty() && isOpen("custom")) Text("ยังไม่มีรายการ", fontSize = 12.sp, color = F_MUTED)
         }
         items(if (isOpen("custom")) customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } else emptyList(), key = { "c_" + it.sym }) { r ->
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                    .clickable { onOpen(r.sym) }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                    .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
@@ -1483,23 +1514,32 @@ private fun FundList(
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)
-                TextButton(onClick = { FundScanner.removeCustom(ctx, r.sym); onCustomChanged() }) { Text("✕", color = F_MUTED) }
+                AppButton(onClick = { removing = r }, danger = true, compact = true) { Text("✕") }
             }
         }
         item {
-            Text(
-                "คะแนนรวม 0–100 = ความถูกแพง 60% + พื้นฐานงบการเงิน 25% + ระยะห่างจากเส้น EMA200 15% · " +
-                    "พื้นฐานเน้นกำไรโตต่อเนื่อง: ความสม่ำเสมอราว 8 ปี 35% การเติบโตต่อปีที่ไม่พึ่งปีล่าสุด 25% อัตรากำไรสุทธิที่ไม่ลด 20% ROE 10% หนี้ 10% (ประวัติสั้นได้ไม่เกิน 50) · หนี้: ธนาคารและประกันดูทุนต่อสินทรัพย์ บริษัทที่ทุนติดลบจากการซื้อหุ้นคืนดูหนี้สุทธิต่อกำไรเงินสด (EBITDA) · " +
-                    "ป้าย ถูก/กลาง/แพง ดูจากความถูกแพงอย่างเดียว โดยเทียบแต่ละกลุ่มกับอดีต 5 และ 10 ปีของตัวเอง ไม่เทียบข้ามกลุ่ม (50 = ระดับปกติ) " +
-                    "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ปีนี้ 40% ราคาเทียบกำไรเฉลี่ย 5 ปี 40% P/E ล่วงหน้า 20% " +
-                    "หุ้นในกอง: เทียบอดีตตัวเอง 70% (หุ้นสหรัฐฯ ใช้กำไรปีนี้และเฉลี่ย 5 ปีอย่างละครึ่ง) เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 (มองระยะ 10 ปี) ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield หลังหักเงินเฟ้อระยะยาว และส่วนที่ได้เกินดอกเบี้ย 3 เดือน เทียบตั้งแต่ปี 2000 · ทั้งสามกลุ่มนับคะแนนแค่ครึ่งเดียวจาก 50 · " +
-                    "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: ถ้าอยู่ในข้อมูลหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) เป็นค่าประมาณ · " +
-                    "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · หุ้นที่ขาดทุนหรือข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · ถูก ⚠ = ราคาถูกแต่พื้นฐานต่ำกว่า 45 · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ BLS และ Coin Metrics (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
-                fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
-            )
+            Text("ไม่ใช่คำแนะนำการลงทุน", fontSize = 11.sp, color = F_MUTED, modifier = Modifier.padding(top = 10.dp))
         }
     }
 }
+
+/** The scoring rules, shown by the ⓘ button. Same numbers as FundScore, scripts/fund_scan.py and scripts/valuation.py. */
+private val SCORE_HELP = listOf(
+    "คะแนนรวม" to "ถูกแพง 60 · พื้นฐาน 25 · EMA200 15\nกองปันผล: ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA200 15",
+    "ป้าย" to "ดูจากความถูกแพงอย่างเดียว เทียบอดีตของตัวเอง\nถูก = 60 ขึ้นไป · แพง = ต่ำกว่า 40\nถูก ⚠ = ราคาถูกแต่พื้นฐานอ่อน",
+    "กองทั่วไป" to "P/E ปีนี้ 40 · กำไรเฉลี่ย 5 ปี 40 · P/E ล่วงหน้า 20",
+    "พลังงาน วัสดุ" to "P/E 40 · กำไรเฉลี่ย 5 ปี 60",
+    "สาธารณูปโภค อสังหาฯ" to "P/E 30 · ปันผล 40 · ปันผลเทียบพันธบัตร 30",
+    "ต่างประเทศ กองปันผล" to "P/E 50 · ปันผล 50\nแต่ละประเทศใช้ ETF ตัวแทนของประเทศนั้น",
+    "หุ้นรายตัว" to "เทียบอดีตตัวเอง 70 · เทียบกลุ่มเดียวกัน 30\nหุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว",
+    "บิตคอยน์ ทอง พันธบัตร" to "บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์\nทอง: ราคาหลังหักเงินเฟ้อ มองระยะ 10 ปี\nพันธบัตร: ดอกเบี้ยหลังหักเงินเฟ้อ\nคะแนนกลุ่มนี้ดึงเข้าหา 50 ครึ่งหนึ่ง เพราะทำนายได้ไม่แน่นอน",
+    "พื้นฐาน" to "กำไรสม่ำเสมอ 35 · โตต่อเนื่อง 25 · อัตรากำไร 20 · ROE 10 · หนี้ 10",
+    "สวิตช์ EMA200" to "เปิด = รายสัปดาห์ เหมาะกับถือยาว · ปิด = รายวัน\nตัวที่ข้อมูลรายสัปดาห์ไม่พอใช้รายวันแทน",
+    "GPIQ และ IAUI" to "ใช้ความถูกแพงของ QQQ และทองคำ",
+    "ตัวที่เลือกเอง" to "ถ้าอยู่ในหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เป็นค่าประมาณ",
+    "ข้อควรรู้" to "คะแนนบอกว่าถูกหรือแพงเทียบอดีต ไม่ได้ทำนายว่าราคาจะขึ้น โดยเฉพาะหุ้นรายตัว",
+    "ข้อมูล" to "Yahoo Finance · กระทรวงการคลังสหรัฐฯ · BLS · Coin Metrics อัปเดตทุก 12 ชั่วโมง อาจล่าช้าหรือไม่ครบ"
+)
 
 @Composable
 private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Unit) {
@@ -1521,7 +1561,7 @@ private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Un
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
-        confirmButton = { TextButton(onClick = onClose, enabled = !busy) { Text("ปิด") } },
+        confirmButton = { AppButton(onClick = onClose, enabled = !busy) { Text("ปิด") } },
         title = { Text("เพิ่มหุ้น/ETF") },
         text = {
             Column {
@@ -1553,10 +1593,14 @@ private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Un
 
 @Composable
 private fun Metric(label: String, value: String, hint: String, modifier: Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(F_CARD).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Text(label, fontSize = 12.sp, color = F_MUTED)
+    var open by remember(label) { mutableStateOf(false) }
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).background(F_CARD).border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp))
+            .clickable { open = !open }.padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Text(tapLabel(label, open), fontSize = 12.sp, color = F_MUTED)
         Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-        Text(hint, fontSize = 11.sp, color = F_MUTED)
+        if (open) Text(hint, fontSize = 12.sp, color = F_MUTED)
     }
 }
 
@@ -1573,11 +1617,12 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
     val holdRef = FundScore.median(r.holdings.mapNotNull { it.pe })
     val holds = r.holdings.sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
     val wUsed = r.weeklyUsed(weekly)
+    var more by remember(r.sym) { mutableStateOf(false) }
     var openStock by remember(r.sym) { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onBack) { Text("‹ กลับ") }
+                AppButton(onBack) { Text("‹ กลับ") }
                 Spacer(Modifier.weight(1f))
                 ChartBtn(r.sym, r.sector)
             }
@@ -1603,40 +1648,34 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     Text(fPct(r.distFor(weekly)), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if ((r.distFor(weekly) ?: 0.0) < 0) F_BLUE else F_ORANGE)
                 }
                 Text("ราคา " + fUsd(r.price) + " · EMA200 " + fUsd(if (wUsed) r.emaW else r.ema), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
-                if (weekly && !wUsed) Text("ใช้กราฟรายวันแทน เพราะแท่งเทียนรายสัปดาห์มีไม่ถึง 200 แท่ง", fontSize = 12.sp, color = F_ORANGE)
-                Text("ต่ำกว่าเส้น = ถูกเชิงเทคนิค · สูงกว่าเส้นมาก = ราคาวิ่งนำไปแล้ว", fontSize = 12.sp, color = F_MUTED)
+                if (weekly && !wUsed) Text("ใช้รายวันแทน ข้อมูลรายสัปดาห์ไม่พอ", fontSize = 12.sp, color = F_ORANGE)
             }
             if (r.other) {
                 SectionHead("ตัวชี้วัดความถูกแพง", "น้ำหนักในคะแนนรวม")
-                Text(
-                    "บอกแค่ว่าสูงหรือต่ำกว่าอดีต ไม่ใช่สัญญาณซื้อขาย · คะแนนรวมนับแต่ละตัววัดแค่ครึ่งเดียวจาก 50 เพราะทำนายได้ไม่แน่นอน",
-                    fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 8.dp)
-                )
-                r.factors.forEach { FactorCard(it) }
-                Row(
+                r.factors.filter { it.weight > 0 }.forEach { FactorCard(it) }
+                if (r.countsEma()) Row(
                     Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(emaLabel(weekly, r.emaDistW != null) + (if (r.countsEma()) " · 15%" else ""), fontSize = 13.sp, color = F_MUTED)
+                        Text(emaLabel(weekly, r.emaDistW != null) + " · 15%", fontSize = 13.sp, color = F_MUTED)
                         Text(fPct(r.distFor(weekly)), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                        Text(if (r.countsEma()) "ต่ำกว่าเส้น = ถูกเชิงเทคนิค" else "ดูประกอบ ไม่คิดคะแนน เพราะซ้ำกับเส้น 200 สัปดาห์", fontSize = 11.sp, color = F_MUTED)
                     }
-                    if (r.countsEma()) ScoreChip(FundScore.emaScore(r.distFor(weekly), wUsed))
+                    ScoreChip(FundScore.emaScore(r.distFor(weekly), wUsed))
                 }
-                MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) })
+                AppButton({ more = !more }) { Text(if (more) "ซ่อน ▴" else "ดูเพิ่มเติม ▾") }
+                if (more) {
+                    Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
+                    r.factors.filter { it.weight <= 0 }.forEach { FactorCard(it) }
+                    MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
+                }
             } else {
                 if (r.valParts.isNotEmpty() || r.factors.isNotEmpty()) {
-                    SectionHead("ถูกหรือแพง เทียบอดีตของตัวเอง", "คะแนน " + fScore(r.valuation()) + "/100")
-                    (r.valParts.ifEmpty { r.factors }).forEach { FactorCard(it) }
+                    SectionHead("ถูกหรือแพง เทียบอดีต", "คะแนน " + fScore(r.valuation()) + "/100")
+                    (r.valParts.ifEmpty { r.factors }).filter { it.weight > 0 }.forEach { FactorCard(it) }
                 }
-                SectionHead("ตัวชี้วัด", "จากหุ้นท็อป 10")
-                MetricRow({ Metric("P/E ทั้งกอง", fNum(r.pe), "ดูประกอบ ไม่คิดคะแนน", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ดูประกอบ ไม่คิดคะแนน", it) })
-                MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
-                MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), if (r.dyld != null) "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15" else "ถูกแพง 60 · พื้นฐาน 25 · EMA 15", it) })
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
-                if (r.quality != null) Text(r.quality, fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 8.dp))
                 MetricRow({
                     Metric(r.debtLabel ?: "หนี้/ทุน", r.debt ?: r.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", when (r.debtLabel) {
                         "ทุน/สินทรัพย์" -> "ธนาคาร: 8% ขึ้นไปถือว่าดี"
@@ -1648,19 +1687,20 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     { Metric("กำไรโตต่อปี", fPct(r.growthMed), "ราว 8 ปี ไม่นับปีที่พุ่งผิดปกติ", it) },
                     { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it) }
                 )
-                MetricRow({ Metric("กำไรปีล่าสุด", fPct(r.growth), "ดูประกอบ ไม่คิดคะแนน", it) }, { Metric("คะแนนพื้นฐาน", fScore(r.fund), "เน้นกำไรโตต่อเนื่องหลายปี", it) })
-                SectionHead("หุ้นท็อป 10 ในกอง", "แตะการ์ดเพื่อดูความหมาย")
+                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
+                AppButton({ more = !more }) { Text(if (more) "ซ่อน ▴" else "ดูเพิ่มเติม ▾") }
+                if (more) {
+                    Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
+                    (r.valParts.ifEmpty { r.factors }).filter { it.weight <= 0 }.forEach { FactorCard(it) }
+                    MetricRow({ Metric("P/E ทั้งกอง", fNum(r.pe), "จากหุ้นทุกตัวในกอง", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ไว้เทียบ", it) })
+                    MetricRow({ Metric("กำไรปีล่าสุด", fPct(r.growth), "เทียบปีก่อน", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
+                }
+                SectionHead("หุ้นท็อป 10 ในกอง", "")
                 if (r.holdings.isEmpty()) Text("ยังไม่มีรายชื่อหุ้น ลองรีเฟรชอีกครั้งภายหลัง", fontSize = 13.sp, color = F_MUTED)
             }
         }
         items(holds) { h ->
             StockCard(h, holds.indexOf(h) + 1, weekly, holdRef.takeIf { r.parent == CUSTOM_PARENT && r.valScore == null }, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
-        }
-        item {
-            Text(
-                "ราคาเป้าคือค่าเฉลี่ยที่นักวิเคราะห์คาดการณ์ ไม่ใช่มูลค่าที่แน่นอน ใช้ประกอบการตัดสินใจเท่านั้น ไม่ใช่คำแนะนำการลงทุน",
-                fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
-            )
         }
     }
 }
@@ -1672,25 +1712,25 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
-            TextButton(onBack) { Text("‹ กลับ") }
+            AppButton(onBack) { Text("‹ กลับ") }
             Text(parent.sector, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
             Text(parent.sym + " · ทางเลือก " + parent.alt + " · คะแนนรวม " + fScore(parent.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_MUTED)
             Text(
                 emaLabel(weekly, parent.emaDistW != null) + " " + fPct(parent.distFor(weekly)) + " · " + parent.valueLine(),
                 fontSize = 13.sp, color = F_MUTED
             )
-            TextButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป 10 ของทั้งกอง " + parent.sym + " ›") }
+            AppButton({ onOpen(parent.sym) }) { Text("ดูหุ้นท็อป 10 ของทั้งกอง " + parent.sym + " ›") }
             if (countries.isEmpty()) Text("ยังไม่มีข้อมูลประเทศ แตะรีเฟรชในหน้าหลัก", fontSize = 13.sp, color = F_MUTED)
         }
         regions.forEach { (reg, rows) ->
         if (rows.isNotEmpty()) item(key = "head-$reg") {
-            SectionHead(if (reg == "พัฒนาแล้ว") "ประเทศพัฒนาแล้ว" else "ตลาดเกิดใหม่", "คะแนนรวม มาก → น้อย")
+            SectionHead(if (reg == "พัฒนาแล้ว") "ประเทศพัฒนาแล้ว" else "ตลาดเกิดใหม่", "")
         }
         items(rows, key = { it.sym }) { r ->
             val rank = rows.indexOf(r) + 1
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                    .clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
@@ -1702,15 +1742,9 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)
+                Chevron()
             }
         }
-        }
-        item {
-            Text(
-                "แต่ละประเทศใช้ ETF ของ iShares ตัวแทน ความถูกแพงเทียบ P/E และปันผลกับอดีตของประเทศนั้นเอง " +
-                    "หุ้นนอกสหรัฐฯ บางตัว Yahoo มีข้อมูลงบไม่ครบ ช่องที่ไม่มีข้อมูลจะเป็นขีด ไม่ใช่คำแนะนำการลงทุน",
-                fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
-            )
         }
     }
 }

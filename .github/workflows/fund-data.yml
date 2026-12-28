@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['scripts/fund_scan.py', 'scripts/valuation.py', 'scripts/quality.py']
+    paths: ['scripts/fund_scan.py', 'scripts/valuation.py', 'scripts/quality.py', 'scripts/track.py']
 
 permissions:
   contents: write
@@ -29,6 +29,24 @@ jobs:
 
       - name: Scan funds
         run: python scripts/fund_scan.py
+
+      # Own branch with ordinary commits, never force-pushed: this record cannot be made again later.
+      - name: Record this month's scores
+        continue-on-error: true
+        run: |
+          url="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}"
+          if git ls-remote --exit-code "$url" refs/heads/score-history > /dev/null; then
+            git clone -q --branch score-history --single-branch "$url" history
+          else
+            [ $? -eq 2 ] || exit 1
+            git init -q -b score-history history
+          fi
+          python scripts/track.py funds.json history/scores.csv
+          cd history
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add scores.csv
+          git diff --cached --quiet || { git commit -qm "Scores $(date -u +%Y-%m)" && git push -q "$url" score-history; }
 
       - name: Publish to the fund-data branch
         run: |

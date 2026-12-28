@@ -3,9 +3,10 @@ package app.portfoliotree
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -31,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,7 +79,7 @@ private val groupColors = mapOf(
 class DemoActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        lightEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = demoNavy, background = demoBackground, surface = demoBackground)) {
                 Surface(Modifier.fillMaxSize(), color = demoBackground) {
@@ -118,6 +118,9 @@ private fun DemoScreen(activity: DemoActivity) {
     var showPreviousRun by rememberSaveable(mode, style) {
         mutableStateOf(run == null && resume == DemoSelection(mode, style) && previousRuns.isNotEmpty())
     }
+    var finished by remember(mode, style) { mutableStateOf(DemoStore.history(activity, mode, style)) }
+    var showFinished by rememberSaveable(mode, style) { mutableStateOf(false) }
+    var asking by remember(mode, style) { mutableStateOf<String?>(null) }
     var actionMessage by remember(mode, style) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(lifecycle) {
@@ -191,15 +194,45 @@ private fun DemoScreen(activity: DemoActivity) {
     val filtered = displayedHoldings.filter { group == null || it.group == group }
         .sortedWith(compareBy<DemoHolding> { it.group }.thenBy { it.sector }.thenByDescending { it.score ?: -1.0 })
 
+    if (asking == "restart" && currentRun != null) {
+        val money = amountValue ?: capital
+        ConfirmDialog(
+            "เริ่มเดโมใหม่?",
+            "เก็บผลรอบนี้${live?.let { " (${pctText(it * 100)})" }.orEmpty()} ไว้ในประวัติ แล้วจัดพอร์ตใหม่ตามคะแนนล่าสุด เริ่มนับจาก 0%" +
+                money?.let { "\nเงินต้น ${demoBaht(it)}" }.orEmpty(),
+            "เริ่มใหม่", danger = false, onClose = { asking = null }
+        ) {
+            val next = DemoRun(System.currentTimeMillis(), portfolio.holdings, baseline, money)
+            if (DemoStore.restart(activity, mode, style, currentRun.started, live, next)) {
+                run = next
+                picked = mode
+                finished = DemoStore.history(activity, mode, style)
+                actionMessage = null
+            } else actionMessage = "เริ่มใหม่ไม่ได้ กรุณาลองอีกครั้ง"
+        }
+    }
+    if (asking == "delete" && currentRun != null) {
+        ConfirmDialog(
+            "ลบเดโมนี้?", "ผลรอบนี้จะหายถาวร ไม่เก็บในประวัติ เดโมโหมดและแบบอื่นไม่ถูกแตะ",
+            "ลบ", danger = true, onClose = { asking = null }
+        ) {
+            if (DemoStore.delete(activity, mode, style, currentRun.started)) {
+                run = null
+                picked = mode
+                actionMessage = null
+            } else actionMessage = "ลบไม่ได้ กรุณาลองอีกครั้ง"
+        }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize().systemBarsPadding(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { activity.finish() }) { Text("‹ กลับ") }
-                Text("เดโมเทรด", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { refresh++ }) { Text(if (priceBusy) "กำลังโหลด" else "รีเฟรช") }
+                AppButton(onClick = { activity.finish() }) { Text("‹ กลับ") }
+                Text("เดโมเทรด", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                AppButton(onClick = { refresh++ }) { Text(if (priceBusy) "กำลังโหลด" else "รีเฟรช") }
             }
             val market = regime
             val recommendation = when {
@@ -216,7 +249,7 @@ private fun DemoScreen(activity: DemoActivity) {
                         Text("สัญญาณล่าสุด ${market.candidate.label} · รอยืนยันอีกวันปิดตลาด", style = MaterialTheme.typography.bodySmall)
                     }
                     if (!market?.readings.isNullOrEmpty()) {
-                        TextButton(onClick = { showSignals = !showSignals }, contentPadding = PaddingValues(0.dp)) {
+                        AppButton(onClick = { showSignals = !showSignals }) {
                             Text(if (showSignals) "ซ่อนสัญญาณตลาด" else "ดูสัญญาณตลาด 4 ข้อ")
                         }
                         if (showSignals) market?.readings?.forEach {
@@ -238,10 +271,6 @@ private fun DemoScreen(activity: DemoActivity) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(), singleLine = true
             )
-            if (capital == null) {
-                Text("กรอกเงินเพื่อดูยอดจัดสรรและกำไร/ขาดทุนเป็นบาท", style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp))
-            }
             Text("ผลย้อนหลัง", modifier = Modifier.padding(top = 12.dp),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -249,12 +278,13 @@ private fun DemoScreen(activity: DemoActivity) {
                     FilterChip(selected = months == period, onClick = { months = period }, label = { Text("$period เดือน") })
                 }
             }
-            Text("สมมติว่าถือพอร์ตที่จัดวันนี้ตลอดช่วงที่เลือก · รวมเงินปันผล (รับเป็นเงินสด ไม่ลงทุนซ้ำ) · ผลจากราคาใน USD", style = MaterialTheme.typography.bodySmall)
+            Text("ถ้าถือพอร์ตวันนี้มาตลอด · รวมปันผล", style = MaterialTheme.typography.bodySmall)
             selectedPeriod?.let { Text("${it.from} ถึง ${it.to}", style = MaterialTheme.typography.bodySmall) }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (alternative in DemoMode.entries) {
                     val result = results[alternative]?.value
                     Surface(
+                        border = BorderStroke(if (mode == alternative) 2.dp else 1.dp, if (mode == alternative) demoNavy else TAP_EDGE),
                         modifier = Modifier.weight(1f).clickable {
                             picked = alternative
                             group = null
@@ -277,7 +307,7 @@ private fun DemoScreen(activity: DemoActivity) {
                 }
             }
             if (picked != null) {
-                TextButton(onClick = { picked = null; group = null }) { Text("เลือกโหมดตาม Auto") }
+                AppButton(onClick = { picked = null; group = null }) { Text("เลือกโหมดตาม Auto") }
             }
         }
         item {
@@ -293,26 +323,12 @@ private fun DemoScreen(activity: DemoActivity) {
                     )
                 }
             }
-            Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            if (style == DemoStyle.ETF) {
-                Text("ถือเฉพาะ ETF ที่คะแนน 50 ขึ้นไป ยิ่งคะแนนเกิน 50 มากยิ่งได้น้ำหนักมาก ส่วนที่ไม่มีตัวเข้าเกณฑ์จะไปพันธบัตรและเงินสด",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            if (style == DemoStyle.CUSTOM) {
-                Text("พอร์ตจากหุ้น/ETF ที่คุณเลือกในหน้าสแกน (หมวด \"หุ้นและ ETF ที่เลือกเอง\") · ระบบจัดน้ำหนักตามคะแนน: ETF 50+ ไม่เกิน 30% ต่อกอง · หุ้นรายตัว 70+ พื้นฐาน 50+ ไม่เกิน 10/7.5/5% · ที่เหลือพันธบัตรและเงินสด · เพิ่มหรือลบรายการแล้วต้องกดเริ่มเดโมใหม่",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            if (style == DemoStyle.DIV_ETF) {
-                Text("ถือกองปันผล SCHD · VYMI (ต่างประเทศ) · GPIQ (เทคโนโลยี) · VNQ (อสังหาฯ สูงสุด 10%) เฉพาะคะแนน 50 ขึ้นไป กองละไม่เกิน 30% · ทองคำผ่าน IAUI 7/9/12% (ขั้นต่ำ 3%) · ไม่มีบิตคอยน์ ที่เหลือพันธบัตรและเงินสด",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            if (style == DemoStyle.DIV_STOCKS) {
-                Text("เลือกหุ้นสหรัฐฯ สูงสุด 10 ตัวจากหุ้นท็อป 10 ในกอง SCHD VYM VIG HDV VNQ (คะแนนรวม 70+ พื้นฐาน 50+ ส่วน REIT พื้นฐาน 40+) · เทคโนโลยีผ่าน GPIQ และหุ้นต่างประเทศผ่าน VYMI อย่างละไม่เกิน 15/12/8% · ทองคำผ่าน IAUI · ที่เหลือพันธบัตรและเงินสด",
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            if (style == DemoStyle.STOCKS) {
-                Text("สหรัฐฯ ใช้หุ้นท็อป 3 ต่อเซกเตอร์ (เฉพาะคะแนนรวม 70+ และพื้นฐาน 50+ พื้นฐานสูงได้น้ำหนักมากกว่า) · นอกสหรัฐฯ ใช้ ETF ประเทศคะแนนสูงสุดกลุ่มละ 1 กอง ถ้ายังไม่มีคะแนนรายประเทศจะใช้ VEA หรือ VWO",
-                    style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("พอร์ต ${mode.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(styleLine(style), style = MaterialTheme.typography.bodySmall)
+                }
+                InfoButton("กติกา", styleRules(style) + commonRules)
             }
             if (scanBusy) Text(scanStatus ?: "กำลังโหลดคะแนนสินทรัพย์", style = MaterialTheme.typography.bodySmall)
             else if (scan == null && scanStatus != null) Text(scanStatus.orEmpty(), style = MaterialTheme.typography.bodySmall)
@@ -344,7 +360,7 @@ private fun DemoScreen(activity: DemoActivity) {
                             priceBusy -> "กำลังโหลดราคาเริ่มต้น"
                             portfolio.unfilled.isNotEmpty() -> "รอคะแนนหุ้นครบก่อนเริ่มเดโม"
                             !canStart -> "ราคาเริ่มต้นหรืออัตราแลกเปลี่ยนยังไม่ครบ ลองรีเฟรช"
-                            else -> "เริ่มจาก 0% ด้วยราคาล่าสุดที่ได้รับ"
+                            else -> "เริ่มใหม่หรือลบได้ทุกเมื่อ"
                         }
                         Text(message, style = MaterialTheme.typography.bodySmall)
                     } else {
@@ -366,19 +382,38 @@ private fun DemoScreen(activity: DemoActivity) {
                         } else {
                             Text("กรอกเงินลงทุนด้านบนเพื่อเพิ่มเงินต้นให้เดโมนี้", style = MaterialTheme.typography.bodySmall)
                             if (amountValue != null) {
-                                TextButton(onClick = {
+                                AppButton(onClick = {
                                     if (DemoStore.saveCapital(activity, mode, style, currentRun.started, amountValue)) {
                                         run = currentRun.copy(capitalThb = amountValue)
                                         actionMessage = null
                                     } else actionMessage = "บันทึกเงินต้นไม่ได้ กรุณาลองอีกครั้ง"
-                                }, contentPadding = PaddingValues(0.dp)) {
+                                }) {
                                     Text("บันทึกเงินต้นเดโม")
                                 }
                             }
                         }
                     }
+                    if (currentRun != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppButton(onClick = { asking = "restart" }, enabled = canStart) { Text("↻ เริ่มใหม่") }
+                            AppButton(onClick = { asking = "delete" }, danger = true) { Text("ลบเดโมนี้") }
+                        }
+                    }
+                    if (finished.isNotEmpty()) {
+                        AppButton(onClick = { showFinished = !showFinished }) {
+                            Text("ประวัติรอบเก่า (${finished.size}) " + if (showFinished) "▴" else "▾")
+                        }
+                        if (showFinished) finished.forEach { old ->
+                            val day = DateTimeFormatter.ofPattern("dd/MM/uu")
+                            fun date(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(day)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${date(old.run.started)} – ${date(old.ended)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                if (old.result == null) Text("ไม่มีราคาตอนจบ", style = MaterialTheme.typography.bodySmall) else DemoValue(old.result)
+                            }
+                        }
+                    }
                     if (previousRuns.isNotEmpty()) {
-                        TextButton(onClick = { showPreviousRun = !showPreviousRun }, contentPadding = PaddingValues(0.dp)) {
+                        AppButton(onClick = { showPreviousRun = !showPreviousRun }) {
                             Text(if (showPreviousRun) "ซ่อนเดโมก่อนอัปเดต" else "ดูเดโมก่อนอัปเดต")
                         }
                         shownPreviousRuns.forEach { prior ->
@@ -406,7 +441,7 @@ private fun DemoScreen(activity: DemoActivity) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(group?.label ?: if (currentRun == null) "สินทรัพย์ในพอร์ต" else "สินทรัพย์ที่ถือในเดโม",
                     Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                if (group != null) TextButton(onClick = { group = null }) { Text("ดูทั้งหมด") }
+                if (group != null) AppButton(onClick = { group = null }) { Text("ดูทั้งหมด") }
             }
         }
         items(filtered) { holding ->
@@ -414,11 +449,46 @@ private fun DemoScreen(activity: DemoActivity) {
             DemoHoldingRow(holding, allocationAmount, change)
         }
         item {
-            Text("ผลตอบแทนคิดจากราคาใน USD รวมผลของอัตราแลกเปลี่ยนของสินทรัพย์ต่างสกุล เงินสดสมมติไม่คิดดอกเบี้ย ผลยังไม่รวมปันผล ค่าธรรมเนียม และภาษี",
+            Text("รวมปันผล · ไม่รวมค่าธรรมเนียมและภาษี",
                 style = MaterialTheme.typography.bodySmall)
         }
     }
 }
+
+/** What a portfolio holds, in one line; the full rules sit behind the button next to it. */
+private fun styleLine(style: DemoStyle): String = when (style) {
+    DemoStyle.ETF -> "ETF คะแนน 50+ · คะแนนสูงถือมาก"
+    DemoStyle.STOCKS -> "หุ้นท็อป 3 ต่อกลุ่ม · คะแนน 70+"
+    DemoStyle.DIV_ETF -> "กองปันผล คะแนน 50+"
+    DemoStyle.DIV_STOCKS -> "หุ้นปันผลสูงสุด 10 ตัว · คะแนน 70+"
+    DemoStyle.CUSTOM -> "ตัวที่คุณเลือกเองในหน้าสแกน"
+}
+
+private fun styleRules(style: DemoStyle): List<Pair<String, String>> = when (style) {
+    DemoStyle.ETF -> listOf("เลือกอะไร" to "ETF ที่คะแนน 50 ขึ้นไป ยิ่งสูงยิ่งถือมาก")
+    DemoStyle.STOCKS -> listOf(
+        "สหรัฐฯ" to "หุ้นท็อป 3 ต่อกลุ่ม คะแนนรวม 70+ และพื้นฐาน 50+ พื้นฐานสูงถือมากกว่า",
+        "นอกสหรัฐฯ" to "ETF ประเทศที่คะแนนสูงสุด กลุ่มละ 1 กอง ถ้ายังไม่มีคะแนนใช้ VEA หรือ VWO"
+    )
+    DemoStyle.DIV_ETF -> listOf(
+        "เลือกอะไร" to "SCHD, VYMI, GPIQ, VNQ เฉพาะคะแนน 50+ กองละไม่เกิน 30% (VNQ ไม่เกิน 10%)",
+        "ทองและบิตคอยน์" to "ทองผ่าน IAUI 7/9/12% ขั้นต่ำ 3% ไม่มีบิตคอยน์"
+    )
+    DemoStyle.DIV_STOCKS -> listOf(
+        "เลือกอะไร" to "หุ้นสหรัฐฯ สูงสุด 10 ตัวจากกอง SCHD VYM VIG HDV VNQ คะแนนรวม 70+ พื้นฐาน 50+ (REIT 40+)",
+        "ส่วนที่เหลือ" to "GPIQ และ VYMI อย่างละไม่เกิน 15/12/8% ทองผ่าน IAUI"
+    )
+    DemoStyle.CUSTOM -> listOf(
+        "เลือกอะไร" to "หุ้นและ ETF ในหมวดที่เลือกเองของหน้าสแกน",
+        "น้ำหนัก" to "ETF คะแนน 50+ ไม่เกิน 30% ต่อกอง · หุ้นคะแนน 70+ พื้นฐาน 50+ ไม่เกิน 10/7.5/5%",
+        "เปลี่ยนรายการแล้ว" to "กด \"เริ่มใหม่\" เพื่อจัดพอร์ตใหม่"
+    )
+}
+
+private val commonRules = listOf(
+    "ที่เหลือ" to "ส่วนที่ไม่มีตัวผ่านเกณฑ์ไปอยู่ในพันธบัตร (BND) และเงินสด",
+    "ผลตอบแทน" to "คิดเป็น USD รวมค่าเงินและปันผล (รับเป็นเงินสด ไม่ลงทุนซ้ำ) เงินสดไม่คิดดอกเบี้ย ไม่รวมค่าธรรมเนียมและภาษี"
+)
 
 @Composable
 private fun DemoValue(change: Double) {
@@ -469,7 +539,8 @@ private fun DemoDonut(shares: Map<DemoGroup, Double>, selected: DemoGroup?, onPi
             for (group in DemoGroup.entries) {
                 val share = shares[group] ?: continue
                 val background = if (selected == group) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                Row(Modifier.fillMaxWidth().background(background, MaterialTheme.shapes.small).clickable { onPick(group) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).background(background, MaterialTheme.shapes.small)
+                    .border(1.dp, TAP_EDGE.copy(alpha = 0.6f), MaterialTheme.shapes.small).clickable { onPick(group) }
                     .padding(horizontal = 7.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(8.dp).background(groupColors.getValue(group), CircleShape))
                     Text(group.label, Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.labelSmall)
