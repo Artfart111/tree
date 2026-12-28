@@ -641,6 +641,11 @@ fun EtfRow.distFor(weekly: Boolean): Double? = if (weekly) emaDistW ?: emaDist e
 /** Bitcoin's own measure is already the 200-week average, so EMA200 is shown but not counted again. */
 fun EtfRow.countsEma(): Boolean = sym != BITCOIN && sym != BITCOIN_FUND
 fun EtfRow.weeklyUsed(weekly: Boolean): Boolean = weekly && emaDistW != null
+/** The P/E behind the cheap/dear score (top 10 holdings, one-off profits left out), or the whole fund's when there is none. */
+fun EtfRow.shownPe(): Double? =
+    valParts.firstOrNull { it.label.startsWith("P/E เทียบอดีต") && it.score != null }?.value?.substringBefore(" ")?.toDoubleOrNull() ?: pe
+/** True when only one of the measures planned for this fund had enough data, so its label rests on less. */
+fun EtfRow.oneMeasure(): Boolean = valParts.filter { it.weight > 0 }.let { p -> p.size > 1 && p.count { it.score != null } == 1 }
 /** Cheap/dear score. The user's own picks have no cloud history, so they use P/E against [EtfRow.peRef]. */
 fun EtfRow.valuation(): Double? = valScore ?: if (parent == CUSTOM_PARENT) FundScore.peScore(pe, peRef) else null
 /** Only the cloud scan knows a stock's own past. Without it there is no label: guessing from other companies' P/E misled. */
@@ -1043,7 +1048,7 @@ object FundScanner {
                         if (o == null) h else h.copy(
                             valScore = o.valScore, fund = o.fund ?: h.fund, quality = o.quality ?: h.quality,
                             debtLabel = o.debtLabel ?: h.debtLabel, debt = o.debt ?: h.debt,
-                            loss = o.loss, peerPe = o.peerPe, peerGroup = o.peerGroup, pe = if (o.loss) null else h.pe
+                            loss = o.loss, peerPe = o.peerPe, peerGroup = o.peerGroup, pe = if (o.loss) null else o.pe ?: h.pe
                         )
                     },
                     err = row.err ?: if (old == null && FUND_ALL.none { it.sym == row.sym && it.isProxy() }) NO_VALUATION else null
@@ -1228,9 +1233,10 @@ private fun qualityPart(quality: String?, label: String): String? =
     quality?.split(" · ")?.firstOrNull { it.startsWith("$label ") }?.removePrefix("$label ")
 
 @Composable
-private fun WarnLines(err: String?, warn: String?) {
+private fun WarnLines(err: String?, warn: String?, single: Boolean) {
     if (err != null) Text(err, fontSize = 11.sp, color = F_ORANGE)
     if (warn != null) Text("⚠ กำไรอาจพีค", fontSize = 11.sp, color = F_ORANGE)
+    if (single) Text("วัดได้ตัวเดียว", fontSize = 11.sp, color = F_MUTED)
 }
 
 /** One explained number inside an opened stock card. */
@@ -1409,8 +1415,8 @@ private fun FundList(
                     Column(Modifier.weight(1f)) {
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                        Text(qualityWord(r.fund) + " · P/E " + fNum(r.pe), fontSize = 12.sp, color = F_INK)
-                        WarnLines(r.err, r.warn)
+                        Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
+                        WarnLines(r.err, r.warn, r.oneMeasure())
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
@@ -1430,7 +1436,7 @@ private fun FundList(
                     Column(Modifier.weight(1f)) {
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                        WarnLines(r.err, r.warn)
+                        WarnLines(r.err, r.warn, r.oneMeasure())
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
@@ -1451,7 +1457,7 @@ private fun FundList(
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                         Text("ปันผล " + fPlain(r.dyld ?: r.yld) + (if (r.fund != null) " · " + qualityWord(r.fund) else ""), fontSize = 12.sp, color = F_INK)
-                        WarnLines(r.err, r.warn)
+                        WarnLines(r.err, r.warn, r.oneMeasure())
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
@@ -1472,8 +1478,8 @@ private fun FundList(
                 Column(Modifier.weight(1f)) {
                     Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.pe), fontSize = 12.sp, color = F_INK)
-                    WarnLines(r.err, r.warn)
+                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
+                    WarnLines(r.err, r.warn, r.oneMeasure())
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)
@@ -1485,8 +1491,8 @@ private fun FundList(
                 "คะแนนรวม 0–100 = ความถูกแพง 60% + พื้นฐานงบการเงิน 25% + ระยะห่างจากเส้น EMA200 15% · " +
                     "พื้นฐานเน้นกำไรโตต่อเนื่อง: ความสม่ำเสมอราว 8 ปี 35% การเติบโตต่อปีที่ไม่พึ่งปีล่าสุด 25% อัตรากำไรสุทธิที่ไม่ลด 20% ROE 10% หนี้ 10% (ประวัติสั้นได้ไม่เกิน 50) · หนี้: ธนาคารและประกันดูทุนต่อสินทรัพย์ บริษัทที่ทุนติดลบจากการซื้อหุ้นคืนดูหนี้สุทธิต่อกำไรเงินสด (EBITDA) · " +
                     "ป้าย ถูก/กลาง/แพง ดูจากความถูกแพงอย่างเดียว โดยเทียบแต่ละกลุ่มกับอดีต 5 และ 10 ปีของตัวเอง ไม่เทียบข้ามกลุ่ม (50 = ระดับปกติ) " +
-                    "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ล่วงหน้า " +
-                    "หุ้นในกอง: เทียบอดีตตัวเอง 70% เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 (มองระยะ 10 ปี) ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield หลังหักเงินเฟ้อระยะยาว และส่วนที่ได้เกินดอกเบี้ย 3 เดือน เทียบตั้งแต่ปี 2000 · ทั้งสามกลุ่มนับคะแนนแค่ครึ่งเดียวจาก 50 · " +
+                    "ทุกกลุ่มใช้ P/E จากกำไรที่ตัดรายการพิเศษของหุ้นท็อป 10 ร่วมกับตัววัดเฉพาะกลุ่ม: อสังหาฯ และสาธารณูปโภคใช้ปันผลเทียบอดีตและเทียบพันธบัตร · พลังงานและวัสดุใช้กำไรเฉลี่ย 5 ปี · ต่างประเทศและกองปันผลใช้ปันผลเทียบอดีต · ที่เหลือใช้ P/E ปีนี้ 40% ราคาเทียบกำไรเฉลี่ย 5 ปี 40% P/E ล่วงหน้า 20% " +
+                    "หุ้นในกอง: เทียบอดีตตัวเอง 70% (หุ้นสหรัฐฯ ใช้กำไรปีนี้และเฉลี่ย 5 ปีอย่างละครึ่ง) เทียบ P/E ของกลุ่มอุตสาหกรรมเดียวกัน 30% (หุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว) หุ้นตัวเดียวกันได้คะแนนเท่ากันทุกกอง · บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์ในอดีต และระยะห่างจากจุดสูงสุด · ทองคำ: ราคาหลังหักเงินเฟ้อเทียบตั้งแต่ปี 2000 (มองระยะ 10 ปี) ดอกเบี้ยแท้จริง ดอลลาร์ · พันธบัตร: yield หลังหักเงินเฟ้อระยะยาว และส่วนที่ได้เกินดอกเบี้ย 3 เดือน เทียบตั้งแต่ปี 2000 · ทั้งสามกลุ่มนับคะแนนแค่ครึ่งเดียวจาก 50 · " +
                     "ปันผล & Income: ถูกแพง 45% + พื้นฐาน 20% + ปันผล 20% + EMA200 15% · GPIQ ใช้ความถูกแพงของ QQQ และ IAUI ใช้ของทองคำ · ตัวที่เลือกเอง: ถ้าอยู่ในข้อมูลหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เทียบ P/E กับกลุ่มอุตสาหกรรมเดียวกัน (ETF เทียบค่ากลาง 11 กลุ่ม) เป็นค่าประมาณ · " +
                     "กำไรที่พุ่งเกิน 2 เท่าของเฉลี่ย 4 ปีก่อนหน้านับแค่เพดาน กันหุ้นที่ดูถูกเพราะกำไรพีค · หุ้นที่ขาดทุนหรือข้อมูลย้อนหลังไม่พอจะไม่ให้คะแนน · ถูก ⚠ = ราคาถูกแต่พื้นฐานต่ำกว่า 45 · อดีตคำนวณจากหุ้นท็อป 10 ชุดปัจจุบัน จึงเป็นค่าประมาณ ข้อมูลจาก Yahoo Finance กระทรวงการคลังสหรัฐฯ BLS และ Coin Metrics (ฟรี อาจล่าช้าหรือดึงไม่ได้บางครั้ง) ไม่ใช่คำแนะนำการลงทุน",
                 fontSize = 11.sp, color = F_MUTED, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp)
@@ -1625,8 +1631,8 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     SectionHead("ถูกหรือแพง เทียบอดีตของตัวเอง", "คะแนน " + fScore(r.valuation()) + "/100")
                     (r.valParts.ifEmpty { r.factors }).forEach { FactorCard(it) }
                 }
-                SectionHead("ตัวชี้วัด", "P/E ทั้งกอง · ที่เหลือจากหุ้นท็อป 10")
-                MetricRow({ Metric("P/E", fNum(r.pe), "ราคาเทียบกำไร", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ดูประกอบ ไม่คิดคะแนน", it) })
+                SectionHead("ตัวชี้วัด", "จากหุ้นท็อป 10")
+                MetricRow({ Metric("P/E ทั้งกอง", fNum(r.pe), "ดูประกอบ ไม่คิดคะแนน", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ดูประกอบ ไม่คิดคะแนน", it) })
                 MetricRow({ Metric("ROE", fPlain(r.roe), "ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
                 MetricRow({ Metric("ค่าธรรมเนียม", fPlain(r.expense), "Expense ratio", it) }, { Metric("คะแนนรวม", fScore(r.scoreFor(weekly)), if (r.dyld != null) "ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA 15" else "ถูกแพง 60 · พื้นฐาน 25 · EMA 15", it) })
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
@@ -1691,8 +1697,8 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                 Column(Modifier.weight(1f)) {
                     Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                     Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.pe), fontSize = 12.sp, color = F_INK)
-                    WarnLines(r.err, r.warn)
+                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
+                    WarnLines(r.err, r.warn, r.oneMeasure())
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)

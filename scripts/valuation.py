@@ -113,6 +113,27 @@ def steady_eps(e, before, cap=PEAK):
     return e if before is None or e <= 0 else min(e, max(cap * before, PEAK_FLOOR * e))
 
 
+def match_currency(px, eps, options, shown_pe):
+    """EPS turned into the currency the price is quoted in.
+
+    Yahoo quotes London prices in pence but profits in pounds or dollars, and some Chinese and Mexican shares mix two
+    currencies, without saying so. options: [(preferred, rate(time))]. The EPS is left alone unless it is clearly off
+    (2.5 times or more away from Yahoo's own P/E) and one of the options brings it back in line.
+    """
+    n = reports_per_year(eps) if len(eps) >= 8 else None
+    e = eps_at(eps, px[-1][0], n) if n and px else None
+    if not e or e <= 0 or not shown_pe or shown_pe <= 0:
+        return eps
+    off = lambda k: abs(math.log(px[-1][1] / (e * k) / shown_pe))
+    now = off(1.0)
+    if now < math.log(2.5) or not options:
+        return eps
+    now_t = px[-1][0]
+    best = min(options, key=lambda o: off(o[1](now_t)) - (0.25 if o[0] else 0))
+    err = off(best[1](now_t))
+    return [(t, v * best[1](t)) for t, v in eps] if err < math.log(1.7) or err < now - math.log(10) else eps
+
+
 def eps_before(eps, t, n):
     """Average yearly EPS of the 4 years before the latest one, so a boom does not lift its own yardstick."""
     a5, a1 = eps_at(eps, t, n, 5), eps_at(eps, t, n)
@@ -221,7 +242,7 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
     enough = (count >= 6 and (cover >= 0.20 or equal)) or (count >= 4 and cover >= 0.25 and not equal)
     s, avg = own_score(hist, cur, now) if enough else (None, None)
     note = "" if enough else f" · ข้อมูลไม่พอ (มีกำไรย้อนหลัง {count} หุ้น {cover * 100:.0f}% ของกอง)"
-    w_pe = {FORWARD: 0.6, NORMAL: 0.4, YIELD: 0.3, INTL: 0.5, INCOME: 0.5}[method]
+    w_pe = {FORWARD: 0.4, NORMAL: 0.4, YIELD: 0.3, INTL: 0.5, INCOME: 0.5}[method]
     parts.append(part("P/E เทียบอดีตของกลุ่มเอง", f"{f1(cur if enough else None)} (ปกติ {f1(avg)})", s, w_pe,
                       "ต่ำกว่าปกติ = ถูก · กำไรที่พุ่งผิดปกตินับแค่ 2 เท่าของเฉลี่ย 4 ปีก่อนหน้า" + note))
     plain = []  # the same score without the cap on boom profits, to spot "cheap only because profits peak"
@@ -229,10 +250,10 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
     raw_s, raw_avg = own_score(raw_hist, raw_cur, now) if enough else (None, None)
     plain.append((raw_s, w_pe))
 
-    if method == NORMAL:
+    if method in (NORMAL, FORWARD):  # several years of profit side by side, so one boom year cannot make a group look cheap
         h2, c2, cv2, n2 = fund_pe(holdings, "ey5")
         s2, a2 = own_score(h2, c2, now) if n2 >= 5 else (None, None)
-        parts.append(part("ราคาเทียบกำไรเฉลี่ย 5 ปี", f"{f1(c2)} (ปกติ {f1(a2)})", s2, 0.6, "ใช้กำไรหลายปี กันกำไรช่วงบูมทำให้ดูถูก"))
+        parts.append(part("ราคาเทียบกำไรเฉลี่ย 5 ปี", f"{f1(c2)} (ปกติ {f1(a2)})", s2, 0.6 if method == NORMAL else 0.4, "ใช้กำไรหลายปี กันกำไรช่วงบูมทำให้ดูถูก"))
     if method == FORWARD:
         fw = [(h["weight"] if h["weight"] > 0 else 1.0, h["fey"]) for h in holdings if h.get("fey")]
         full = sum(w for w, _ in fw)
@@ -244,9 +265,9 @@ def fund_valuation(method, holdings, px, divs, tnx, now):
         # Two companies carrying the forecast far beyond their size: trust the forecast half as much.
         top = sorted(((w * y[1], w) for w, y in fw), reverse=True)[:2]
         narrow = ok and sum(e for e, _ in top) * fraw / full > max(0.4, 1.5 * sum(w for _, w in top) / full)
-        parts.append(part("P/E ล่วงหน้า 1 ปี", f"{f1(fpe)} (ปกติ {f1(avg * FWD_RATIO if avg else None)})", s2, 0.2 if narrow else 0.4,
+        parts.append(part("P/E ล่วงหน้า 1 ปี", f"{f1(fpe)} (ปกติ {f1(avg * FWD_RATIO if avg else None)})", s2, 0.1 if narrow else 0.2,
                           "ใช้กำไรที่นักวิเคราะห์คาด" + (" · ลดน้ำหนักครึ่งหนึ่ง เพราะกำไรกระจุกอยู่ใน 2 หุ้น" if narrow else "")))
-        plain.append((s2raw, 0.4))
+        plain.append((s2raw, 0.2))
     if method in (YIELD, INTL, INCOME):
         ys = yield_series(px, divs)
         y = usable_yield(ys, now)
@@ -287,13 +308,18 @@ def latest_pe(h):
 
 
 def stock_valuation(h, peers_pe, now):
-    """One stock: 70% against its own past, 30% against its industry (own past alone when peers_pe is None).
+    """One stock: 70% against its own past (this year's and 5-year average profit), 30% against its industry (own past alone when peers_pe is None).
 
     Never against whatever else sits in the same fund, so a stock scores the same wherever it is listed."""
     s = sorted(h["ey"].items()) if h.get("ey") else []
     hist = [(t, 1 / e) for _, (t, e) in s if e > 0.004]
     cur = 1 / s[-1][1][1] if s and s[-1][1][1] > 0.004 else None
     own = own_score(hist, cur, now, floor=0.10)[0]
+    if own is not None and peers_pe and h.get("ey5"):  # US stocks: half on this year's profit, half on the 5-year average
+        five = sorted(h["ey5"].items())
+        if five[-1][0] == s[-1][0] and five[-1][1][1] > 0.004:
+            long = own_score([(t, 1 / e) for _, (t, e) in five if e > 0.004], 1 / five[-1][1][1], now, floor=0.10)[0]
+            own = own if long is None else (own + long) / 2
     peer = None
     if cur and peers_pe:
         peer = clamp01((1.5 - cur / peers_pe) / 1.0) * 100
