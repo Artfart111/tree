@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -163,7 +163,8 @@ fun ChartBtn(sym: String, title: String) {
     val open = LocalChart.current
     Text(
         "📈", fontSize = 15.sp,
-        modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFFECEEF1))
+        modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color.White)
+            .border(1.dp, TAP_EDGE, RoundedCornerShape(10.dp))
             .clickable { open(sym, title) }.padding(horizontal = 8.dp, vertical = 6.dp)
     )
 }
@@ -222,6 +223,7 @@ private fun ChartChip(label: String, on: Boolean, click: () -> Unit) {
     Text(
         label, fontSize = 13.sp, color = if (on) Color.White else Color(0xFF111827),
         modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) Color(0xFF13233F) else Color.White)
+            .border(1.dp, if (on) Color(0xFF13233F) else TAP_EDGE, RoundedCornerShape(50))
             .clickable { click() }.padding(horizontal = 14.dp, vertical = 6.dp)
     )
 }
@@ -244,14 +246,14 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        TextButton(onBack) { Text("‹ กลับ") }
+        AppButton(onBack) { Text("‹ กลับ") }
         Text(sym, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFF111827))
         Text(title, fontSize = 13.sp, color = Color(0xFF4B5563))
         val d = data
         if (d == null) {
             if (error != null) {
                 Text(error.orEmpty(), fontSize = 13.sp, color = Color(0xFF8A3A06), modifier = Modifier.padding(top = 16.dp))
-                TextButton({ tryNo++ }) { Text("ลองใหม่") }
+                AppButton({ tryNo++ }) { Text("ลองใหม่") }
             } else {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color(0xFF13233F)) }
                 Text("กำลังโหลดประวัติราคาทั้งหมด…", fontSize = 12.sp, color = Color(0xFF4B5563))
@@ -525,14 +527,16 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                 Text(
                     "»", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF363A45),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = PAD_R + 8.dp, bottom = 28.dp)
-                        .clip(RoundedCornerShape(50)).background(Color(0xFFF0F3FA)).clickable { goLatest() }
+                        .clip(RoundedCornerShape(50)).background(Color(0xFFF0F3FA)).border(1.dp, TAP_EDGE, RoundedCornerShape(50)).clickable { goLatest() }
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
         }
-        Text(
-            "ลากเลื่อน (ปัดแล้วไหลต่อ) · ถ่าง/หุบสองนิ้วซูม · กดค้างแล้วลากเพื่อดูเส้นกากบาท · แตะสองครั้งรีเซ็ต · » กลับแท่งล่าสุด · น้ำเงิน W = EMA200 สัปดาห์ · ส้ม D = EMA200 วัน · ข้อมูลจาก Yahoo Finance",
-            fontSize = 11.sp, color = Color(0xFF4B5563), lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp)
-        )
+        InfoButton("วิธีใช้กราฟ", listOf(
+            "เลื่อนและซูม" to "ลากเพื่อเลื่อน · ถ่างหรือหุบสองนิ้วเพื่อซูม · แตะสองครั้งเพื่อรีเซ็ต · » กลับแท่งล่าสุด",
+            "ดูราคาแต่ละวัน" to "กดค้างแล้วลาก",
+            "เส้น" to "น้ำเงิน W = EMA200 สัปดาห์ · ส้ม D = EMA200 วัน",
+            "ข้อมูล" to "Yahoo Finance"
+        ), Modifier.padding(top = 8.dp))
     }
 }

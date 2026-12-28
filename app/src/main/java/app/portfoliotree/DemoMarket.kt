@@ -203,7 +203,10 @@ internal object DemoStore {
 
     private fun load(ctx: Context, key: String): DemoRun? = runCatching {
         val raw = prefs(ctx).getString(key, null) ?: return null
-        val data = JSONObject(raw)
+        decode(JSONObject(raw))
+    }.getOrNull()
+
+    private fun decode(data: JSONObject): DemoRun {
         val rows = data.getJSONArray("holdings")
         val marks = data.getJSONObject("base")
         val holdings = (0 until rows.length()).map { i ->
@@ -216,13 +219,10 @@ internal object DemoStore {
             DemoMark(LocalDate.parse(mark.getString("date")), mark.getDouble("price"), mark.getDouble("fx"))
         }
         val capital = data.optDouble("capital_thb").takeIf { it.isFinite() && it > 0 }
-        DemoRun(data.getLong("started"), holdings, base, capital)
-    }.getOrNull()
+        return DemoRun(data.getLong("started"), holdings, base, capital)
+    }
 
-    @Synchronized
-    fun start(ctx: Context, mode: DemoMode, style: DemoStyle, run: DemoRun): Boolean {
-        val key = key(ctx, mode, style)
-        if (load(ctx, key) != null) return false
+    private fun encode(run: DemoRun): JSONObject {
         val rows = JSONArray()
         run.holdings.forEach { holding ->
             rows.put(JSONObject().put("symbol", holding.symbol).put("name", holding.name)
@@ -235,7 +235,45 @@ internal object DemoStore {
         }
         val data = JSONObject().put("started", run.started).put("holdings", rows).put("base", marks)
         run.capitalThb?.let { data.put("capital_thb", it) }
-        return prefs(ctx).edit().putString(key, data.toString()).resume(mode, style).commit()
+        return data
+    }
+
+    @Synchronized
+    fun start(ctx: Context, mode: DemoMode, style: DemoStyle, run: DemoRun): Boolean {
+        val key = key(ctx, mode, style)
+        if (load(ctx, key) != null) return false
+        return prefs(ctx).edit().putString(key, encode(run).toString()).resume(mode, style).commit()
+    }
+
+    /** A finished round: what it was and the result on the day it was ended (null when prices were missing). */
+    data class Finished(val run: DemoRun, val ended: Long, val result: Double?)
+
+    private fun historyKey(ctx: Context, mode: DemoMode, style: DemoStyle) = key(ctx, mode, style) + "_history"
+
+    fun history(ctx: Context, mode: DemoMode, style: DemoStyle): List<Finished> = runCatching {
+        val list = JSONArray(prefs(ctx).getString(historyKey(ctx, mode, style), null) ?: return emptyList())
+        (0 until list.length()).map { list.getJSONObject(it) }.map { item ->
+            Finished(decode(item), item.getLong("ended"), item.optDouble("result").takeIf { it.isFinite() })
+        }.sortedByDescending { it.ended }
+    }.getOrDefault(emptyList())
+
+    /** Ends the round on screen, keeps its result, and starts [next] in the same step so nothing is lost halfway. */
+    @Synchronized
+    fun restart(ctx: Context, mode: DemoMode, style: DemoStyle, started: Long, result: Double?, next: DemoRun): Boolean {
+        val key = key(ctx, mode, style)
+        val old = load(ctx, key)?.takeIf { it.started == started } ?: return false
+        val place = historyKey(ctx, mode, style)
+        val list = runCatching { JSONArray(prefs(ctx).getString(place, null) ?: "[]") }.getOrDefault(JSONArray())
+        list.put(encode(old).put("ended", next.started).put("result", result?.takeIf { it.isFinite() } ?: JSONObject.NULL))
+        return prefs(ctx).edit().putString(place, list.toString()).putString(key, encode(next).toString()).resume(mode, style).commit()
+    }
+
+    /** Deletes only the round on screen; other modes, styles and finished rounds stay. */
+    @Synchronized
+    fun delete(ctx: Context, mode: DemoMode, style: DemoStyle, started: Long): Boolean {
+        val key = key(ctx, mode, style)
+        if (load(ctx, key)?.started != started) return false
+        return prefs(ctx).edit().remove(key).commit()
     }
 
     @Synchronized

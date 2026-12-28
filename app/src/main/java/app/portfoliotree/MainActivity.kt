@@ -54,7 +54,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -495,17 +494,18 @@ fun TopCard(vm: PTViewModel) {
     val tradingDay = s.quotes.values.map { it.tradingDay }.filter { it.isNotEmpty() }.maxOrNull()
     val up = pct >= 0
 
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f), contentColor = MaterialTheme.colorScheme.onSurface)) {
         Column(Modifier.padding(12.dp).fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(usd(total), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text(
                         (if (up) "▲ " else "▼ ") + usd(Math.abs(chg)) + " (" + pctText(pct) + ")  " + mood.emoji + " " + mood.label,
-                        color = if (up) Color(0xFF13795B) else Color(0xFFB42318), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                        color = if (isSystemInDarkTheme()) (if (up) Color(0xFF5FD3A6) else Color(0xFFFF9C8F)) else if (up) Color(0xFF13795B) else Color(0xFFB42318),
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
-                TextButton({ vm.refresh(2 * 60_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }
+                AppButton({ vm.refresh(2 * 60_000L) }, enabled = !vm.busy) { Text(if (vm.busy) "กำลังโหลด…" else "↻ รีเฟรช") }
             }
             if (s.goal > 0) {
                 Spacer(Modifier.height(6.dp))
@@ -693,7 +693,7 @@ fun AddSheet(vm: PTViewModel, hit: SearchHit) {
         if (x == null || x <= 0) vm.msg = "กรอกจำนวนมากกว่า 0"
         else vm.addHolding(hit, x, kind, existing)
     }, Modifier.fillMaxWidth().padding(top = 10.dp), enabled = !vm.busy) { Text(if (vm.busy) "กำลังเพิ่ม…" else "🌱 เพิ่มลงต้นไม้") }
-    TextButton({ vm.sheet = Sheet.Search }) { Text("กลับไปค้นหา") }
+    AppButton({ vm.sheet = Sheet.Search }) { Text("กลับไปค้นหา") }
 }
 
 @Composable
@@ -739,7 +739,7 @@ fun BranchSheet(vm: PTViewModel, sym: String) {
             if (v == null || v <= 0) vm.msg = "กรอกจำนวนหน่วยมากกว่า 0" else { vm.setUnits(sym, v); editing = false }
         }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("บันทึก") }
     }
-    TextButton({ if (!confirm) confirm = true else vm.remove(sym) }) {
+    AppButton({ if (!confirm) confirm = true else vm.remove(sym) }, danger = true) {
         Text(if (confirm) "แตะอีกครั้งเพื่อลบกิ่ง $sym" else "ลบกิ่งนี้", color = MaterialTheme.colorScheme.error)
     }
 }
@@ -825,7 +825,7 @@ fun SettingsSheet(vm: PTViewModel) {
     Title("⚙ ตั้งค่า")
     Sub("คีย์ Alpha Vantage ไม่บังคับ ใช้ดึงปฏิทินปันผลหุ้นสหรัฐฯ (ราคาและหุ้นไทยไม่ต้องใช้คีย์) เก็บไว้ในเครื่องนี้เท่านั้น")
     OutlinedTextField(key, { key = it }, label = { Text("คีย์ API ของ Alpha Vantage") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    TextButton({ uri.openUri("https://www.alphavantage.co/support/") }) { Text("เปิดหน้าขอคีย์ฟรี") }
+    AppButton({ uri.openUri("https://www.alphavantage.co/support/") }) { Text("เปิดหน้าขอคีย์ฟรี") }
     Button({
         vm.setKey(key)
         vm.msg = "บันทึกคีย์แล้ว"
@@ -858,7 +858,7 @@ fun SettingsSheet(vm: PTViewModel) {
     OutlinedButton({ wctx.startActivity(Intent(wctx, FundsActivity::class.java)) }, Modifier.fillMaxWidth()) { Text("📊 สแกนกองทุน ETF (จัดอันดับถูก-แพง)") }
     OutlinedButton({ vm.sheet = Sheet.Sell(null) }, Modifier.fillMaxWidth()) { Text("📉 ลดจำนวนหุ้น (ขายบางส่วน)") }
     OutlinedButton({ vm.sheet = Sheet.Goal(false) }, Modifier.fillMaxWidth()) { Text("🎯 เปลี่ยนเป้าหมายพอร์ต (${usd0(Logic.goalUsd(s))})") }
-    TextButton({ if (!confirm) confirm = true else vm.resetAll() }) {
+    AppButton({ if (!confirm) confirm = true else vm.resetAll() }, danger = true) {
         Text(if (confirm) "แตะอีกครั้งเพื่อล้างข้อมูลทั้งหมด" else "ล้างข้อมูลและเริ่มใหม่", color = MaterialTheme.colorScheme.error)
     }
     Spacer(Modifier.height(8.dp))
