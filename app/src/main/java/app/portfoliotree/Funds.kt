@@ -27,11 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1078,20 +1076,21 @@ class FundWorker(private val ctx: Context, params: WorkerParameters) : Coroutine
 
 // ---------------------------------------------------------------- screen
 
-private val F_BG = Color(0xFFF4F5F7)
-private val F_CARD = Color(0xFFFFFFFF)
-private val F_NAVY = Color(0xFF13233F)
-private val F_INK = Color(0xFF111827)
-private val F_MUTED = Color(0xFF4B5563)
-private val F_LINE = Color(0xFFE5E7EB)
-private val F_BLUE_BG = Color(0xFFDBE7FF)
-private val F_BLUE = Color(0xFF1E3A8A)
-private val F_GREEN_BG = Color(0xFFD9F2E3)
-private val F_GREEN = Color(0xFF14603A)
-private val F_ORANGE_BG = Color(0xFFFFE7D3)
-private val F_ORANGE = Color(0xFF8A3A06)
-private val F_GRAY_BG = Color(0xFFECEEF1)
-private val F_GRAY = Color(0xFF374151)
+private val F_BG = Tone.bg
+private val F_CARD = Tone.card
+private val F_INK = Tone.ink
+private val F_MUTED = Tone.muted
+private val F_LINE = Tone.line
+private val F_BLUE_BG = Tone.raised
+private val F_BLUE = Tone.accent
+private val F_GREEN_BG = Tone.greenBg
+private val F_GREEN = Tone.green
+private val F_RED_BG = Tone.redBg
+private val F_RED = Tone.red
+private val F_ORANGE_BG = Tone.yellowBg
+private val F_ORANGE = Tone.yellow
+private val F_GRAY_BG = Tone.raised
+private val F_GRAY = Tone.muted
 
 private fun fPct(x: Double?): String =
     x?.let { (if (it >= 0) "+" else "−") + String.format(Locale.US, "%.1f%%", Math.abs(it * 100)) } ?: "–"
@@ -1105,9 +1104,9 @@ private fun fTime(t: Long): String =
 class FundsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        lightEdgeToEdge()
+        darkEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = F_NAVY, background = F_BG, surface = F_BG)) {
+            AppTheme {
                 Surface(Modifier.fillMaxSize(), color = F_BG) {
                     Box(Modifier.systemBarsPadding()) { FundsRoot(this@FundsActivity) }
                 }
@@ -1167,30 +1166,16 @@ fun FundsRoot(ctx: Context) {
     }
 }
 
-@Composable
-private fun ScoreChip(score: Double?) {
-    val (bg, fg) = when {
-        score == null -> Pair(F_GRAY_BG, F_GRAY)
-        score >= 60 -> Pair(F_BLUE_BG, F_BLUE)
-        score >= 40 -> Pair(F_GRAY_BG, F_GRAY)
-        else -> Pair(F_ORANGE_BG, F_ORANGE)
-    }
-    Text(
-        fScore(score), color = fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp)
-    )
-}
-
 /** Cheap / fair / dear from the valuation alone, without quality or trend. */
 @Composable
 private fun ValueTag(value: Double?, loss: Boolean = false, weak: Boolean = false) {
     val (text, bg, fg) = when {
-        loss -> Triple("ขาดทุน", F_ORANGE_BG, F_ORANGE)
+        loss -> Triple("ขาดทุน", F_RED_BG, F_RED)
         value == null -> Triple("ข้อมูลไม่พอ", F_GRAY_BG, F_GRAY)
         weak -> Triple("ถูก ⚠", F_ORANGE_BG, F_ORANGE)
         value >= FundScore.CHEAP -> Triple("ถูก", F_GREEN_BG, F_GREEN)
-        value >= FundScore.DEAR -> Triple("กลาง", F_GRAY_BG, F_GRAY)
-        else -> Triple("แพง", F_ORANGE_BG, F_ORANGE)
+        value >= FundScore.DEAR -> Triple("กลาง", F_ORANGE_BG, F_ORANGE)
+        else -> Triple("แพง", F_RED_BG, F_RED)
     }
     Text(
         text, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
@@ -1200,7 +1185,10 @@ private fun ValueTag(value: Double?, loss: Boolean = false, weak: Boolean = fals
 
 @Composable
 private fun ScoreCol(score: Double?, value: Double?, loss: Boolean = false, weak: Boolean = false) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) { ScoreChip(score); ValueTag(value, loss, weak) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(fScore(score), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
+        ValueTag(value, loss, weak)
+    }
 }
 
 /** Marks a number whose meaning opens when tapped. */
@@ -1209,21 +1197,27 @@ private fun tapLabel(label: String, open: Boolean) = label + if (open) "  ▴" e
 @Composable
 private fun Chevron() = Text("›", fontSize = 20.sp, color = F_MUTED, modifier = Modifier.padding(start = 8.dp))
 
+/** The bar in words, for anyone who cannot tell the colours apart. */
+private fun factorWord(f: Factor): String? = f.score?.takeIf { f.weight > 0 }?.let {
+    val push = f.label.contains("แรงหนุน")
+    if (it >= FundScore.CHEAP) (if (push) "หนุน" else "ถูก") else if (it >= FundScore.DEAR) "กลาง" else if (push) "ถ่วง" else "แพง"
+}
+
 @Composable
 private fun FactorCard(f: Factor) {
     var open by remember(f.label) { mutableStateOf(false) }
-    Row(
+    Column(
         Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-            .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { open = !open }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .border(1.dp, F_LINE, RoundedCornerShape(14.dp)).clickable { open = !open }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(tapLabel(f.label + (if (f.weight > 0) " · " + String.format(Locale.US, "%.0f%%", f.weight * 100) else ""), open), fontSize = 13.sp, color = F_MUTED)
-            Text(f.value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-            if (open) Text(f.hint, fontSize = 12.sp, color = F_MUTED)
+        Text(tapLabel(f.label + (if (f.weight > 0) " · " + String.format(Locale.US, "%.0f%%", f.weight * 100) else ""), open), fontSize = 13.sp, color = F_MUTED)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(f.value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = F_INK, modifier = Modifier.weight(1f))
+            factorWord(f)?.let { Text(it, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = scoreColor(f.score ?: 0.0)) }
         }
-        if (f.weight > 0) ScoreChip(f.score)
+        if (f.weight > 0) PowerBar(f.score, Modifier.padding(top = 8.dp, bottom = 2.dp))
+        if (open) Text(f.hint, fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -1248,15 +1242,16 @@ private fun WarnLines(err: String?, warn: String?, single: Boolean) {
 
 /** One number inside an opened stock card; its meaning shows when tapped. */
 @Composable
-private fun ExplainRow(label: String, value: String?, meaning: String) {
+private fun ExplainRow(label: String, value: String?, meaning: String, score: Double? = null) {
     if (value == null) return
     var open by remember(label) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(tapLabel(label, open), fontSize = 13.sp, color = F_INK)
-            if (open) Text(meaning, fontSize = 12.sp, color = F_MUTED)
+    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tapLabel(label, open), fontSize = 13.sp, color = F_INK, modifier = Modifier.weight(1f).padding(end = 10.dp))
+            Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
         }
-        Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+        PowerBar(score, Modifier.padding(top = 5.dp), 6.dp)
+        if (open) Text(meaning, fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -1275,6 +1270,7 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
                 if (weakBargain(h.valuation(), h.fund)) Text("⚠ ถูกแต่" + qualityWord(h.fund), fontSize = 12.sp, color = F_ORANGE)
                 else Text(qualityWord(h.fund), fontSize = 12.sp, color = F_INK)
                 if (growth != null) Text("กำไรโต $growth", fontSize = 12.sp, color = F_INK)
+                PowerBar(h.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
             }
             ScoreCol(h.scoreFor(weekly), h.valuation(), h.loss, weakBargain(h.valuation(), h.fund))
             ChartBtn(h.sym, h.name)
@@ -1287,18 +1283,41 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
                 peRef != null -> " · กลางในกอง " + fNum(peRef)
                 h.valuation() != null -> " · เทียบกับอดีตของหุ้นเอง"
                 else -> ""
-            })
-            ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล")
+            }, h.valuation())
+            ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล", FundScore.emaScore(h.distFor(weekly), weekly && h.emaDistW != null))
             Text("กำไร", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
-            ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ")
-            ExplainRow("กำไรโตต่อปี", growth?.removeSuffix("/ปี"), "ระยะยาว ไม่พึ่งปีล่าสุด")
-            ExplainRow("ปีที่แย่ที่สุด", qualityPart(h.quality, "แย่สุด"), "กำไรเปลี่ยนไปกี่ % ในปีนั้น")
-            ExplainRow("กำไรสุทธิ", h.margin?.let { fPlain(it) }, "รายได้ 100 บาท เหลือเป็นกำไรกี่บาท")
+            ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ", Bar.held(Bar.share(qualityPart(h.quality, "กำไรไม่ลด"))))
+            ExplainRow("กำไรโตต่อปี", growth?.removeSuffix("/ปี"), "ระยะยาว ไม่พึ่งปีล่าสุด", Bar.growth(Bar.percent(growth)))
+            ExplainRow("ปีที่แย่ที่สุด", qualityPart(h.quality, "แย่สุด"), "กำไรเปลี่ยนไปกี่ % ในปีนั้น", Bar.worst(Bar.percent(qualityPart(h.quality, "แย่สุด"))))
+            ExplainRow("กำไรสุทธิ", h.margin?.let { fPlain(it) }, "รายได้ 100 บาท เหลือเป็นกำไรกี่บาท", Bar.margin(h.margin))
             Text("ความแข็งแรง", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
-            ExplainRow(h.debtLabel ?: "หนี้/ทุน", h.debt ?: h.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", debtMeaning(h.debtLabel))
+            ExplainRow(h.debtLabel ?: "หนี้/ทุน", h.debt ?: h.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", debtMeaning(h.debtLabel), Bar.debt(h.debtLabel, h.debt, h.de))
             ExplainRow("สัดส่วนในกอง", h.weight.takeIf { it > 0 }?.let { fPlain(it) }, "กองนี้ถือหุ้นตัวนี้กี่ %")
         }
     }
+}
+
+/** Single measures on the same 0-100 scale as in scripts/quality.py, only for their bars. */
+private object Bar {
+    private fun of(x: Double?) = x?.let { it.coerceIn(0.0, 1.0) * 100 }
+    private val number = Regex("-?[0-9]+(\\.[0-9]+)?")
+    fun debt(label: String?, text: String?, de: Double?): Double? {
+        if (text?.startsWith("ไม่มีหนี้") == true) return 100.0
+        if (text == "ขาดทุน") return 0.0
+        val v = text?.let { number.find(it)?.value?.toDoubleOrNull() }
+        return when (label) {
+            "ทุน/สินทรัพย์" -> of(v?.let { (it - 4) / 8 })
+            "หนี้สุทธิ/กำไรเงินสด" -> of(v?.let { (5 - it) / 4 })
+            else -> of((v ?: de)?.let { (2 - it) / 2 })
+        }
+    }
+    fun margin(x: Double?) = of(x?.div(0.30))
+    fun growth(x: Double?) = of(x?.div(0.15))
+    fun roe(x: Double?) = of(x?.div(0.30))
+    fun held(share: Double?) = of(share?.let { (it - 0.4) / 0.6 })
+    fun worst(x: Double?) = of(x?.let { 1 + minOf(it, 0.0) / 0.4 })
+    fun percent(text: String?): Double? = text?.replace("−", "-")?.let { number.find(it)?.value?.toDoubleOrNull() }?.div(100)
+    fun share(text: String?): Double? = text?.let { Regex("([0-9]+)/([0-9]+)").find(it) }?.let { m -> m.groupValues[1].toDouble() / m.groupValues[2].toDouble().coerceAtLeast(1.0) }
 }
 
 private fun debtMeaning(label: String?): String = when (label) {
@@ -1324,11 +1343,12 @@ private fun FoldHead(title: String, count: Int, open: Boolean, onToggle: () -> U
 }
 
 @Composable
-private fun SectionHead(title: String, hint: String) {
-    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+private fun SectionHead(title: String, hint: String, score: Double? = null) {
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
         Text(hint, fontSize = 12.sp, color = F_MUTED)
     }
+    PowerBar(score, Modifier.padding(bottom = 10.dp))
 }
 
 @Composable
@@ -1399,7 +1419,7 @@ private fun FundList(
             }
             if (rows.isEmpty() && busy) {
                 Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
-                    CircularProgressIndicator(color = F_NAVY)
+                    CircularProgressIndicator(color = Tone.main)
                 }
                 Text("ปกติไม่กี่วินาที ถ้านานกว่านั้นแอปกำลังดึงเอง ราว 5–8 นาที", fontSize = 12.sp, color = F_MUTED)
             }
@@ -1416,14 +1436,15 @@ private fun FundList(
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
-                                    Text("${i + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("${i + 1}", color = Tone.onMain, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                                 Spacer(Modifier.weight(1f))
                                 ChartBtn(r.sym, r.sector)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_BLUE)
+                            Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
+                            PowerBar(r.scoreFor(weekly), Modifier.padding(vertical = 4.dp))
                             ValueTag(r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                             Text(r.sym + " · " + r.alt + "  ›", fontSize = 12.sp, color = F_MUTED)
                             Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 11.sp, color = F_MUTED)
@@ -1445,6 +1466,7 @@ private fun FundList(
                         Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                         Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                         WarnLines(r.err, r.warn, r.oneMeasure())
+                        PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
@@ -1466,6 +1488,7 @@ private fun FundList(
                         Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
                         Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                         WarnLines(r.err, r.warn, r.oneMeasure())
+                        PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
@@ -1488,6 +1511,7 @@ private fun FundList(
                         Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                         Text("ปันผล " + fPlain(r.dyld ?: r.yld) + (if (r.fund != null) " · " + qualityWord(r.fund) else ""), fontSize = 12.sp, color = F_INK)
                         WarnLines(r.err, r.warn, r.oneMeasure())
+                        PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
                     }
                     ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                     ChartBtn(r.sym, r.sector)
@@ -1511,6 +1535,7 @@ private fun FundList(
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                     WarnLines(r.err, r.warn, r.oneMeasure())
+                    PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)
@@ -1526,6 +1551,7 @@ private fun FundList(
 /** The scoring rules, shown by the ⓘ button. Same numbers as FundScore, scripts/fund_scan.py and scripts/valuation.py. */
 private val SCORE_HELP = listOf(
     "คะแนนรวม" to "ถูกแพง 60 · พื้นฐาน 25 · EMA200 15\nกองปันผล: ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA200 15",
+    "หลอดสี" to "ยาวและเขียว = ดี (60 ขึ้นไป) · เหลือง = กลาง · สั้นและแดง = แย่ (ต่ำกว่า 40)\nตัวที่ไม่มีหลอด = ไม่ใช้คิดคะแนน",
     "ป้าย" to "ดูจากความถูกแพงอย่างเดียว เทียบอดีตของตัวเอง\nถูก = 60 ขึ้นไป · แพง = ต่ำกว่า 40\nถูก ⚠ = ราคาถูกแต่พื้นฐานอ่อน",
     "กองทั่วไป" to "P/E ปีนี้ 40 · กำไรเฉลี่ย 5 ปี 40 · P/E ล่วงหน้า 20",
     "พลังงาน วัสดุ" to "P/E 40 · กำไรเฉลี่ย 5 ปี 60",
@@ -1592,14 +1618,15 @@ private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Un
 }
 
 @Composable
-private fun Metric(label: String, value: String, hint: String, modifier: Modifier) {
+private fun Metric(label: String, value: String, hint: String, modifier: Modifier, score: Double? = null) {
     var open by remember(label) { mutableStateOf(false) }
     Column(
-        modifier.clip(RoundedCornerShape(14.dp)).background(F_CARD).border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp))
+        modifier.clip(RoundedCornerShape(14.dp)).background(F_CARD).border(1.dp, F_LINE, RoundedCornerShape(14.dp))
             .clickable { open = !open }.padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Text(tapLabel(label, open), fontSize = 12.sp, color = F_MUTED)
-        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = F_INK)
+        PowerBar(score, Modifier.padding(top = 6.dp, bottom = 2.dp))
         if (open) Text(hint, fontSize = 12.sp, color = F_MUTED)
     }
 }
@@ -1639,31 +1666,22 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             )
             ValueTag(r.valuation(), weak = weakBargain(r.valuation(), r.fund))
             Text("อันดับ $rank จาก $total · คะแนนรวม " + fScore(r.scoreFor(weekly)) + "/100", fontSize = 13.sp, color = F_BLUE, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            PowerBar(r.scoreFor(weekly), Modifier.padding(top = 8.dp), 14.dp)
             if (r.err != null) Text(r.err, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
             if (r.warn != null) Text("⚠ " + r.warn, fontSize = 12.sp, color = F_ORANGE, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(14.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(F_CARD).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(if (wUsed) "ราคาเทียบเส้น EMA 200 สัปดาห์" else "ราคาเทียบเส้น EMA 200 วัน", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
-                    Text(fPct(r.distFor(weekly)), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if ((r.distFor(weekly) ?: 0.0) < 0) F_BLUE else F_ORANGE)
+                    Text((if (wUsed) "ราคาเทียบเส้น EMA 200 สัปดาห์" else "ราคาเทียบเส้น EMA 200 วัน") + if (r.countsEma()) " · 15%" else "", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = F_INK, modifier = Modifier.weight(1f))
+                    Text(fPct(r.distFor(weekly)), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = F_INK)
                 }
+                if (r.countsEma()) PowerBar(FundScore.emaScore(r.distFor(weekly), wUsed), Modifier.padding(top = 8.dp, bottom = 2.dp))
                 Text("ราคา " + fUsd(r.price) + " · EMA200 " + fUsd(if (wUsed) r.emaW else r.ema), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(top = 4.dp))
                 if (weekly && !wUsed) Text("ใช้รายวันแทน ข้อมูลรายสัปดาห์ไม่พอ", fontSize = 12.sp, color = F_ORANGE)
             }
             if (r.other) {
                 SectionHead("ตัวชี้วัดความถูกแพง", "น้ำหนักในคะแนนรวม")
                 r.factors.filter { it.weight > 0 }.forEach { FactorCard(it) }
-                if (r.countsEma()) Row(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(emaLabel(weekly, r.emaDistW != null) + " · 15%", fontSize = 13.sp, color = F_MUTED)
-                        Text(fPct(r.distFor(weekly)), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                    }
-                    ScoreChip(FundScore.emaScore(r.distFor(weekly), wUsed))
-                }
                 AppButton({ more = !more }) { Text(if (more) "ซ่อน ▴" else "ดูเพิ่มเติม ▾") }
                 if (more) {
                     Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
@@ -1672,22 +1690,22 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                 }
             } else {
                 if (r.valParts.isNotEmpty() || r.factors.isNotEmpty()) {
-                    SectionHead("ถูกหรือแพง เทียบอดีต", "คะแนน " + fScore(r.valuation()) + "/100")
+                    SectionHead("ถูกหรือแพง เทียบอดีต", "คะแนน " + fScore(r.valuation()) + "/100", r.valuation())
                     (r.valParts.ifEmpty { r.factors }).filter { it.weight > 0 }.forEach { FactorCard(it) }
                 }
-                SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100")
+                SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100", r.fund)
                 MetricRow({
                     Metric(r.debtLabel ?: "หนี้/ทุน", r.debt ?: r.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", when (r.debtLabel) {
                         "ทุน/สินทรัพย์" -> "ธนาคาร: 8% ขึ้นไปถือว่าดี"
                         "หนี้สุทธิ/กำไรเงินสด" -> "ต่ำกว่า 3 เท่าถือว่าดี"
                         else -> "ต่ำกว่า 1 เท่าถือว่าดี"
-                    }, it)
-                }, { Metric("อัตรากำไรสุทธิ", fPlain(r.margin), "ยิ่งสูงและไม่ลดยิ่งดี", it) })
+                    }, it, Bar.debt(r.debtLabel, r.debt, r.de))
+                }, { Metric("อัตรากำไรสุทธิ", fPlain(r.margin), "ยิ่งสูงและไม่ลดยิ่งดี", it, Bar.margin(r.margin)) })
                 if (r.growthMed != null || r.upShare != null) MetricRow(
-                    { Metric("กำไรโตต่อปี", fPct(r.growthMed), "ราว 8 ปี ไม่นับปีที่พุ่งผิดปกติ", it) },
-                    { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it) }
+                    { Metric("กำไรโตต่อปี", fPct(r.growthMed), "ราว 8 ปี ไม่นับปีที่พุ่งผิดปกติ", it, Bar.growth(r.growthMed)) },
+                    { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it, Bar.held(r.upShare)) }
                 )
-                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
+                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it, Bar.roe(r.roe)) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
                 AppButton({ more = !more }) { Text(if (more) "ซ่อน ▴" else "ดูเพิ่มเติม ▾") }
                 if (more) {
                     Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
@@ -1739,6 +1757,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
                     Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                     WarnLines(r.err, r.warn, r.oneMeasure())
+                    PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
                 }
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)

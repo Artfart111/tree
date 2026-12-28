@@ -54,10 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -347,7 +344,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            AppTheme {
                 Root(vm)
             }
         }
@@ -501,7 +498,7 @@ fun TopCard(vm: PTViewModel) {
                     Text(usd(total), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text(
                         (if (up) "▲ " else "▼ ") + usd(Math.abs(chg)) + " (" + pctText(pct) + ")  " + mood.emoji + " " + mood.label,
-                        color = if (isSystemInDarkTheme()) (if (up) Color(0xFF5FD3A6) else Color(0xFFFF9C8F)) else if (up) Color(0xFF13795B) else Color(0xFFB42318),
+                        color = if (up) Tone.green else Tone.red,
                         fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                     )
                 }
