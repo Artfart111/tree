@@ -1315,6 +1315,8 @@ private object Bar {
     fun margin(x: Double?) = of(x?.div(0.30))
     fun growth(x: Double?) = of(x?.div(0.15))
     fun roe(x: Double?) = of(x?.div(0.30))
+    /** Shown only: 15% a year fills the bar. The dividend part of the score keeps its own scale (FundScore.divScore). */
+    fun dividend(x: Double?) = of(x?.div(0.15))
     fun held(share: Double?) = of(share?.let { (it - 0.4) / 0.6 })
     fun worst(x: Double?) = of(x?.let { 1 + minOf(it, 0.0) / 0.4 })
     fun percent(text: String?): Double? = text?.replace("−", "-")?.let { number.find(it)?.value?.toDoubleOrNull() }?.div(100)
@@ -1552,7 +1554,7 @@ private fun FundList(
 /** The scoring rules, shown by the ⓘ button. Same numbers as FundScore, scripts/fund_scan.py and scripts/valuation.py. */
 private val SCORE_HELP = listOf(
     "คะแนนรวม" to "ถูกแพง 60 · พื้นฐาน 25 · EMA200 15\nกองปันผล: ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA200 15",
-    "หลอดสี" to "ยาวและเขียว = ดี (60 ขึ้นไป) · เหลือง = กลาง · สั้นและแดง = แย่ (ต่ำกว่า 40)\nตัวที่ไม่มีหลอด = ไม่ใช้คิดคะแนน",
+    "หลอดสี" to "ยาวและเขียว = ดี (60 ขึ้นไป) · เหลือง = กลาง · สั้นและแดง = แย่ (ต่ำกว่า 40)\nตัวที่ไม่มีหลอด = ไม่ใช้คิดคะแนน\nอัตราปันผล: เต็มหลอดที่ 15%",
     "ป้าย" to "ดูจากความถูกแพงอย่างเดียว เทียบอดีตของตัวเอง\nถูก = 60 ขึ้นไป · แพง = ต่ำกว่า 40\nถูก ⚠ = ราคาถูกแต่พื้นฐานอ่อน",
     "กองทั่วไป" to "P/E ปีนี้ 40 · กำไรเฉลี่ย 5 ปี 40 · P/E ล่วงหน้า 20",
     "พลังงาน วัสดุ" to "P/E 40 · กำไรเฉลี่ย 5 ปี 60",
@@ -1690,10 +1692,6 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
                 }
             } else {
-                if (r.valParts.isNotEmpty() || r.factors.isNotEmpty()) {
-                    SectionHead("ถูกหรือแพง เทียบอดีต", "คะแนน " + fScore(r.valuation()) + "/100", r.valuation())
-                    (r.valParts.ifEmpty { r.factors }).filter { it.weight > 0 }.forEach { FactorCard(it) }
-                }
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100", r.fund)
                 MetricRow({
                     Metric(r.debtLabel ?: "หนี้/ทุน", r.debt ?: r.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", when (r.debtLabel) {
@@ -1706,11 +1704,10 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     { Metric("กำไรโตต่อปี", fPct(r.growthMed), "ราว 8 ปี ไม่นับปีที่พุ่งผิดปกติ", it, Bar.growth(r.growthMed)) },
                     { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it, Bar.held(r.upShare)) }
                 )
-                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it, Bar.roe(r.roe)) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี", it) })
+                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it, Bar.roe(r.roe)) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี · หลอดเต็มที่ 15%", it, Bar.dividend(r.yld)) })
                 AppButton({ more = !more }) { Text(if (more) "ซ่อน ▴" else "ดูเพิ่มเติม ▾") }
                 if (more) {
                     Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
-                    (r.valParts.ifEmpty { r.factors }).filter { it.weight <= 0 }.forEach { FactorCard(it) }
                     MetricRow({ Metric("P/E ทั้งกอง", fNum(r.pe), "จากหุ้นทุกตัวในกอง", it) }, { Metric(if (r.parent == CUSTOM_PARENT) "P/E กลุ่มอ้างอิง" else if (r.parent.isNotEmpty() && r.parent != DIV_PARENT) "P/E กลางประเทศ" + r.alt else "P/E กลาง 11 กลุ่มสหรัฐฯ", fNum(r.peRef), if (r.parent == CUSTOM_PARENT) "ต่ำกว่านี้ = ถูกกว่า" else "ไว้เทียบ", it) })
                     MetricRow({ Metric("กำไรปีล่าสุด", fPct(r.growth), "เทียบปีก่อน", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
                 }
