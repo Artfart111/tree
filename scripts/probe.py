@@ -76,7 +76,7 @@ for s,d in D.items():
         kn=[x for x in d["eps"] if x[0]<=t]; ye=qa.yearly_eps(kn)
         if len(ye)>=6:
             ch=qa.changes(ye); up=sum(1 for x in ch if x>=qa.FLAT)/len(ch); st=.6*f.clamp01((up-.4)/.6)+.4*f.clamp01(1+min(min(ch),0)/.4)
-            qq[m]=100*(st*.35+f.clamp01(qa.steady_growth(ye)/.15)*.25)/.60
+            qq[m]=100*(st*.35+f.clamp01((qa.steady_growth(ye) or 0)/.15)*.25)/.60
     QU[s]=qq
 def own(ey,floor,years=(5,10)):
     out={}; it=sorted(ey.items()); L=[]
