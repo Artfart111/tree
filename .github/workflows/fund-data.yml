@@ -24,8 +24,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install yfinance
-        run: pip install yfinance
+      - name: Install packages
+        run: pip install yfinance openpyxl
 
       - name: Scan funds
         run: python scripts/fund_scan.py
