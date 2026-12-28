@@ -131,7 +131,15 @@ def match_currency(px, eps, options, shown_pe):
     now_t = px[-1][0]
     best = min(options, key=lambda o: off(o[1](now_t)) - (0.25 if o[0] else 0))
     err = off(best[1](now_t))
-    return [(t, v * best[1](t)) for t, v in eps] if err < math.log(1.7) or err < now - math.log(10) else eps
+    if err >= math.log(1.7) and err >= now - math.log(10):
+        return eps
+    fixed = [(t, v * best[1](t)) for t, v in eps]
+    if not 0.05 < best[1](now_t) < 20:
+        # Some Indian shares switch currency halfway through the list. With rates this far apart it shows per report.
+        near = sorted(abs(v) for _, v in fixed[-8:])[4]
+        if near > 0:
+            fixed = [(t, v if v and abs(math.log(abs(v) / near)) < abs(math.log(abs(w) / near)) else w) for (t, v), (_, w) in zip(eps, fixed)]
+    return fixed
 
 
 def eps_before(eps, t, n):

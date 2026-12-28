@@ -102,6 +102,8 @@ last4 = sum(e for _, e in q[-4:])
 fair = px[-1][1] / last4
 pounds = [(t, e / 100) for t, e in q]
 near(va.match_currency(px, pounds, [(True, lambda t: 100.0)], fair)[-1][1], q[-1][1], 1e-9)
+half = [(t, e if i < len(q) - 12 else e / 100) for i, (t, e) in enumerate(q)]  # older reports already in the right currency
+assert all(abs(a[1] - b[1]) < 1e-9 for a, b in zip(va.match_currency(px, half, [(True, lambda t: 100.0)], fair), q))
 assert va.match_currency(px, q, [(True, lambda t: 100.0)], fair) is q
 assert va.match_currency(px, q, [(True, lambda t: 1.1)], fair * 4) is q  # a one-off profit, not a currency
 # Growth out of a loss is not a percentage

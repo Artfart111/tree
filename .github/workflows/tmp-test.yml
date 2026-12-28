@@ -14,8 +14,7 @@ jobs:
         with: { python-version: '3.12' }
       - run: pip install -q yfinance
       - run: python scripts/test_valuation.py
-      - run: python scripts/fund_scan.py
-      - run: python -c "import gzip,base64;print('BEGIN64'+base64.b64encode(gzip.compress(open('funds.json','rb').read())).decode()+'END64')"
+      - run: python scripts/tmp_check.py
   build:
     runs-on: ubuntu-latest
     steps:

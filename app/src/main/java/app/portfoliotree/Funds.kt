@@ -1275,7 +1275,7 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
         if (open) Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(F_LINE))
             Text("ราคา", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
-            ExplainRow("P/E", if (h.loss) "ไม่มี" else h.pe?.let { fNum(it) }, if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else (if (h.valuation() == null) "ประวัติกำไรไม่พอ จึงไม่บอกถูกแพง · " else "") + "ราคากี่เท่าของกำไรต่อปี" + when {
+            ExplainRow("P/E", if (h.loss) "ไม่มี" else h.pe?.let { fNum(it) }, if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else (if (h.valuation() == null) "ประวัติกำไรไม่พอ จึงไม่บอกถูกแพง · " else "") + "ราคากี่เท่าของกำไรปกติต่อปี" + when {
                 h.peerGroup != null -> " · กลางกลุ่ม" + h.peerGroup + " " + fNum(h.peerPe)
                 peRef != null -> " · กลางในกอง " + fNum(peRef)
                 h.valuation() != null -> " · เทียบกับอดีตของหุ้นเอง"
