@@ -112,12 +112,8 @@ pick=lambda d,ss:{s:d[s] for s in ss}
 val=comb([(O10,.7),(peer,.3)],US)
 base={s:set(val[s])&set(EM[s])&set(MO[s])&set(QU[s]) for s in US}
 only=lambda d,ss=US:{s:{m:d[s][m] for m in base[s] if m in d[s]} for s in ss}
-def mixes(v,q,e,ss):
-    inv={k:{m:100-x for m,x in e[k].items()} for k in ss}
-    return [(f"EMA {int(w*100)}% below=good",comb([(v,.85-w+0.0 if 0 else (1-w)*.60/.85),(q,(1-w)*.25/.85),(e,w)] if w else [(v,.60),(q,.25)],ss)) for w in (0,.15,.30,.45,.60)]+[(f"EMA {int(w*100)}% above=good",comb([(v,(1-w)*.60/.85),(q,(1-w)*.25/.85),(inv,w)],ss)) for w in (.15,.30,.45)]
-for n,d in mixes(val,QU,EM,US): evaluate("US "+n,only(d),GA,20)
-fb={s:set(O10[s])&set(QU[s])&set(EM[s]) for s in FO}
-for n,d in mixes(O10,QU,EM,FO): evaluate("FOREIGN "+n,{s:{m:d[s][m] for m in fb[s] if m in d[s]} for s in FO},GA,20)
+b5={s:base[s]&set(O5E[s]) for s in US}
+for n,d in (("now 70 own/30 peers",val),("35 own/35 avg5/30 peers",comb([(O10,.35),(O5E,.35),(peer,.3)],US)),("50 own/50 avg5",comb([(O10,.5),(O5E,.5)],US)),("avg5 only",O5E)): evaluate("US "+n,{s:{m:d[s][m] for m in b5[s] if m in d[s]} for s in US},GA,20)
 # ---------- sector funds
 print("\n## SECTORS (today's top 10 held throughout)")
 tnx=[(t,v/10 if v>20 else v) for t,v in px("^TNX",False)]
@@ -164,4 +160,14 @@ for s in SEC:
         if len(z)>=5: fund[s][m]=sum(a*b for a,b in z)/sum(a for a,_ in z)
 bs={s:set(app[s])&set(E[s])&set(MS[s])&set(fund[s])&set(rl[s]) for s in SEC}
 ob=lambda d:{s:{m:d[s][m] for m in bs[s] if m in d[s]} for s in SEC}
-for n,d in mixes(app,fund,E,SEC): evaluate("SECTOR "+n,ob(d),FA,8)
+bb={s:bs[s]&set(B[s])&set(lvl[s]) for s in SEC}
+o2=lambda d:{s:{m:d[s][m] for m in bb[s] if m in d[s]} for s in SEC}
+half=comb([(A,.5),(B,.5)],SEC)
+for n,d in (("now",app),("avg5 only",B),("50 own/50 avg5",half),("40/40/20 market level",comb([(A,.4),(B,.4),(lvl,.2)],SEC)),("own/avg5/rel-to-market thirds",comb([(A,1),(B,1),(rl,1)],SEC))): evaluate("SECTOR "+n,o2(d),FA,8)
+def fwdlab(d,nm):
+    q=[(v,fwd(FA[s],m,13)) for s in SEC for m,v in o2(d)[s].items()]; q=[x for x in q if x[1] is not None]
+    print("  ",nm,*[f"{k} {100*sum(z)/len(z):+.1f}% loss {100*sum(x<0 for x in z)/len(z):.0f}% n{len(z)}" for k,lo,hi in(("cheap",60,101),("mid",40,60),("dear",-1,40)) for z in [[r for v,r in q if lo<=v<hi]] if z])
+fwdlab(app,"now"); fwdlab(half,"half")
+for s in SEC: print("NOW",s,"own",round(A[s][max(A[s])]),"avg5",round(B[s][max(B[s])]),"level",round(lvl[s][max(lvl[s])]),"rel",round(rl[s][max(rl[s])]),"pe5",round(1/P5[s][max(P5[s])][1],1))
+for x in ("BKNG","AMZN","TSLA","NVDA","MSFT","AAPL","MU","JPM","XOM","PFE","MCD","PEP","COST","WMT","LLY","GOOGL"):
+    if x in val: print("NOWS",x,"own",round(O10[x][max(O10[x])]) if O10[x] else None,"avg5",round(O5E[x][max(O5E[x])]) if O5E[x] else None,"peer",round(peer[x][max(peer[x])]) if peer[x] else None)
