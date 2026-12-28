@@ -205,6 +205,22 @@ def fix_symbol(sym):
     return sym
 
 
+_FX = {}
+
+
+def rate_to(price_cur, eps_cur):
+    """Function(time) giving how much one unit of the profit's currency is worth in the price's currency; London quotes pence."""
+    pence = {"GBp": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
+    base, k = pence.get(price_cur, price_cur), 100.0 if price_cur in pence else 1.0
+    if base == eps_cur:
+        return lambda t: k
+    pair = f"{eps_cur}{base}=X"
+    if pair not in _FX:
+        _FX[pair] = history(pair, "max", "1wk")
+    fx = _FX[pair]
+    return (lambda t: k * next((v for tt, v in reversed(fx) if tt <= t), fx[0][1])) if fx else None
+
+
 _STOCKS = {}
 
 
@@ -238,6 +254,13 @@ def fetch_stock(sym):
     margin = num(i.get("profitMargins"))
     growth = num(i.get("earningsGrowth"))
     eps = reported_eps(sym)
+    cur, fin = i.get("currency"), i.get("financialCurrency")
+    if cur:
+        opts = [(c == fin, rate_to(cur, c)) for c in dict.fromkeys(x for x in (fin, {"GBp": "GBP"}.get(cur, cur), "USD") if x) if c != cur]
+        fixed = va.match_currency(wpx, eps, [o for o in opts if o[1]], num(i.get("trailingPE")) or num(i.get("forwardPE")))
+        if fixed is not eps:
+            print(f"  {sym}: profits converted to {cur}")
+            eps = fixed
     nets, revs, eq_assets = statements(sym, i.get("industry"))
     dl, dv, ds = qa.debt(i.get("industry"), de, num(i.get("totalDebt")), num(i.get("totalCash")), num(i.get("ebitda")), eq_assets)
     f, med, up_share, qtext = qa.quality(qa.yearly_eps(eps), nets, revs, margin, roe, ds)
@@ -636,7 +659,8 @@ def value_stocks(out):
                 g = member.get(sym) or _STOCKS[sym]["group"]
                 peers = ref.get(g)
                 val = None if h["loss"] else va.stock_valuation(_STOCKS[sym], peers, now)
-                done[sym] = {"val": val, "score": total(val, h), "peerPe": peers, "peerGroup": names.get(g) if peers else None}
+                pe = None if h["loss"] else va.latest_pe(_STOCKS[sym])
+                done[sym] = {"pe": pe if val is not None and pe else h["pe"], "val": val, "score": total(val, h), "peerPe": peers, "peerGroup": names.get(g) if peers else None}
             h.update(done[sym])
         r["holdings"].sort(key=lambda h: h["score"] if h["score"] is not None else -1, reverse=True)
 

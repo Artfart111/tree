@@ -182,7 +182,7 @@ private fun dateOf(t: Long): String =
 private fun axisLabel(t: Long, spanDays: Double): String {
     val f = when {
         spanDays < 150 -> "d MMM"
-        spanDays < 900 -> "MMM yy"
+        spanDays < 1900 -> "MMM yy"
         else -> "yyyy"
     }
     return java.text.SimpleDateFormat(f, Locale.US).format(java.util.Date(t * 1000))
@@ -445,9 +445,12 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     drawIntoCanvas { it.nativeCanvas.drawText(px(v), w + 6.dp.toPx(), y(v) + 4.dp.toPx(), labelPaint) }
                 }
                 val spanDays = (cs[last].t - cs[first].t) / 86400.0
+                var shown = ""
                 for (k in 0..3) {
                     val i = (right - count + count * k / 3f).toInt().coerceIn(0, total - 1)
                     val label = axisLabel(cs[i].t, spanDays)
+                    if (label == shown) continue
+                    shown = label
                     val tw = labelPaint.measureText(label)
                     val lx = (w * k / 3f - tw / 2).coerceIn(2f, w - tw - 2f)
                     drawIntoCanvas { it.nativeCanvas.drawText(label, lx, size.height - 5.dp.toPx(), labelPaint) }
@@ -487,11 +490,20 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     drawLine(lastCol, Offset(0f, ly), Offset(w, ly), 1.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
                 }
                 // tags on the price axis: EMA lines at the right edge of the view, then the last price
-                weekLine[last]?.let { tag("W " + px(it), y(it), C_WEEK) }
-                dayLine[last]?.let { tag("D " + px(it), y(it), C_DAY) }
                 val lastC = cs[total - 1]
                 val lastCol = if (lastC.c >= (if (total > 1) cs[total - 2].c else lastC.o)) C_UP else C_DOWN
-                tag(px(lastC.c), y(lastC.c).coerceIn(padT, padT + priceH), lastCol)
+                val tags = listOfNotNull(
+                    weekLine[last]?.let { Triple("W " + px(it), y(it), C_WEEK) },
+                    dayLine[last]?.let { Triple("D " + px(it), y(it), C_DAY) },
+                    Triple(px(lastC.c), y(lastC.c).coerceIn(padT, padT + priceH), lastCol)
+                ).sortedBy { it.second }
+                // Close values would cover each other: push tags down until they fit, then back up from the bottom edge.
+                val gap = 17.dp.toPx()
+                val at = tags.map { it.second }.toFloatArray()
+                for (k in 1 until at.size) at[k] = maxOf(at[k], at[k - 1] + gap)
+                val floor = size.height - padB - gap / 2
+                for (k in at.indices.reversed()) at[k] = minOf(at[k], if (k == at.lastIndex) floor else at[k + 1] - gap)
+                tags.forEachIndexed { k, t -> tag(t.first, at[k], t.third) }
 
                 cross?.let { cp ->
                     val ci = kotlin.math.floor(right - (w - cp.x) / step).toInt().coerceIn(0, total - 1)
