@@ -1,4 +1,5 @@
 """python scripts/test_valuation.py — checks the valuation maths on made-up data (no network)."""
+import sys
 import math
 import quality as qa
 import valuation as va
@@ -110,4 +111,17 @@ assert va.match_currency(px, q, [(True, lambda t: 1.1)], fair * 4) is q  # a one
 # Growth out of a loss is not a percentage
 assert qa.steady_growth([-3, -2, -1, 1, 2]) is None
 assert qa.quality([-3, -2, -1, -0.5, 1, 2, 2.5], [1, 2, 3], [9, 9, 9], 0.1, 0.1, 1)[1] is None
+# Company holdings lists: 15 largest, and only when the list is recent and is the same fund
+import types
+from datetime import date
+sys.modules.setdefault("yfinance", types.ModuleType("yfinance"))
+import fund_scan as fs
+day = date(2026, 12, 28)
+rows = [("A" + chr(65 + i), "n", 0.06 - i / 1000) for i in range(20)] + [("BRK.B", "b", 0.2), ("-", "cash", 0.3), (None, "x", 0.1), ("CASH_USD", "c", 0.1)]
+got = fs.clean_holdings(rows, day, ["BRK-B", "AA", "AB"], day)
+assert len(got) == 15 and got[0][0] == "BRK-B" and got[1][0] == "AA"
+assert fs.clean_holdings(rows, date(2026, 10, 1), [], day) is None      # old
+assert fs.clean_holdings(rows[:9], day, [], day) is None                 # incomplete
+assert fs.clean_holdings(rows, day, ["X", "Y", "AA"], day) is None       # another fund
+assert len(fs.SET50_STOCKS) == len(set(fs.SET50_STOCKS)) == 15
 print("all valuation tests passed")

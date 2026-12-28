@@ -42,7 +42,7 @@ OTHERS = [
 ]
 
 # Thailand uses the SET50 stocks instead of the THD ETF. Update when SET revises the index (Jan 1 / Jul 1).
-SET50_STOCKS = [x + ".BK" for x in "DELTA ADVANC GULF AOT PTT CPALL PTTEP KBANK".split()]  # 8 largest SET50 by market value (approximate)
+SET50_STOCKS = [x + ".BK" for x in "DELTA PTT ADVANC GULF AOT KTB KBANK PTTEP SCB CPALL TRUE BBL BDMS CPN SCC".split()]  # 15 largest by market value, Dec 2026
 SET50_INDEX = ["^SET50.BK", "^SET.BK"]
 
 # Cheap/expensive 60%, quality 25%, trend 15%. Dividend funds also count their dividend record.
