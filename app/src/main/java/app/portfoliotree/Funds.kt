@@ -172,7 +172,9 @@ data class StockRow(
     /** Lost money over the last year, so no P/E can call it cheap or dear. */
     val loss: Boolean = false,
     /** The industry this stock is compared with and that industry's middle P/E; null when judged on its own past alone. */
-    val peerPe: Double? = null, val peerGroup: String? = null
+    val peerPe: Double? = null, val peerGroup: String? = null,
+    /** In its DCA zone now: a weekly candle on the weekly EMA200 (see DcaZone in Chart.kt). */
+    val dca: Boolean = false
 )
 
 data class EtfRow(
@@ -186,7 +188,7 @@ data class EtfRow(
     val factors: List<Factor> = emptyList(),
     val intl: Boolean = false,
     val parent: String = "",
-    val emaW: Double? = null, val emaDistW: Double? = null,
+    val emaW: Double? = null, val emaDistW: Double? = null, val dca: Boolean = false,
     /** Dividend group only: real 12-month yield, 5-year dividend growth, years paid out of the last 5. */
     val dyld: Double? = null, val dgrow: Double? = null, val dyears: Double? = null,
     /** Cheap (100) … dear (0) against the fund's own past, and the measures behind it (scripts/valuation.py). */
@@ -261,7 +263,7 @@ object FundStore {
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
                         h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val"),
                         h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false),
-                        h.dN("peerPe"), h.sN("peerGroup")
+                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false)
                     )
                 }
                 EtfRow(
@@ -273,7 +275,7 @@ object FundStore {
                     factorsOf(r.optJSONArray("factors")),
                     r.optBoolean("intl", false),
                     r.optString("parent", ""),
-                    r.dN("emaW"), r.dN("emaDistW"), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
+                    r.dN("emaW"), r.dN("emaDistW"), r.optBoolean("dca", false), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
                     r.dN("val"), factorsOf(r.optJSONArray("valParts")), r.sN("warn"),
                     r.dN("growthMed"), r.dN("upShare"), r.sN("debtLabel"), r.sN("debt"), r.sN("quality")
                 )
@@ -299,7 +301,7 @@ object FundStore {
             o.putN("growthMed", r.growthMed); o.putN("upShare", r.upShare); o.putN("debtLabel", r.debtLabel); o.putN("debt", r.debt); o.putN("quality", r.quality)
             o.put("intl", r.intl)
             o.put("parent", r.parent)
-            o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW)
+            o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW); o.put("dca", r.dca)
             o.putN("dyld", r.dyld); o.putN("dgrow", r.dgrow); o.putN("dyears", r.dyears)
             val ha = JSONArray()
             r.holdings.forEach { h ->
@@ -308,7 +310,7 @@ object FundStore {
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
                 j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
-                j.put("loss", h.loss); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
+                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -754,8 +756,12 @@ object FundScanner {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0)
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = zoneNow(sym))
     }
+
+    private suspend fun zoneNow(sym: String): Boolean = try {
+        ChartLoader.inDcaZone(sym).also { delay(PAUSE) }
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
 
     private fun weighted(hs: List<StockRow>, f: (StockRow) -> Double?): Double? {
         var sw = 0.0
@@ -833,7 +839,7 @@ object FundScanner {
             null, sorted, null,
             s.other,
             weighted(holdings) { it.de }, weighted(holdings) { it.margin }, weighted(holdings) { it.growth }, fund
-        ).copy(emaW = emaW, emaDistW = distW).let { row ->
+        ).copy(emaW = emaW, emaDistW = distW, dca = zoneNow(idx)).let { row ->
             if (s.parent != DIV_PARENT || s.kind == "ref") row else {
                 delay(PAUSE)
                 try {
@@ -867,7 +873,7 @@ object FundScanner {
             val src = if (kind.startsWith("proxy:")) by[kind.removePrefix("proxy:")] else null
             if (src == null || src.valScore == null || row.price == null) row else row.copy(
                 pe = src.pe, peRef = src.peRef, fund = src.fund, roe = src.roe, de = src.de, margin = src.margin, growth = src.growth,
-                ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW,
+                ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW, dca = src.dca,
                 factors = src.factors, score = src.score, valScore = src.valScore, valParts = src.valParts, warn = src.warn,
                 growthMed = src.growthMed, upShare = src.upShare, debtLabel = src.debtLabel, debt = src.debt, err = src.err
             )
@@ -927,7 +933,7 @@ object FundScanner {
                     p.sym, "หุ้น", p.name, h.price, null, h.emaDist, h.upside, h.pe, h.roe, null, null, null, emptyList(),
                     if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else if (h.valScore == null) NO_VALUATION else null,
                     de = h.de, margin = h.margin, growth = h.growth, fund = h.fund, peRef = if (h.valScore == null) null else h.peerPe,
-                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
+                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, dca = h.dca, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
                 )
             }
         }
@@ -956,7 +962,7 @@ object FundScanner {
             EtfRow(
                 p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, null, null, null,
                 emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else if (st.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else null,
-                de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW,
+                de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW, dca = st.dca,
                 quality = st.quality, debtLabel = st.debtLabel, debt = st.debt
             )
         }
@@ -1259,6 +1265,15 @@ private fun ExplainRow(label: String, value: String?, meaning: String, score: Do
     }
 }
 
+/** A name in a list, followed by the green ring when it is in its DCA zone. */
+@Composable
+private fun NameRow(name: String, dca: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (dca) DcaRing()
+    }
+}
+
 @Composable
 private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, open: Boolean, onToggle: () -> Unit) {
     val growth = qualityPart(h.quality, "โตสม่ำเสมอ")
@@ -1269,7 +1284,7 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
             Column(Modifier.weight(1f)) {
-                Text(h.sym + (if (open) "  ▴" else "  ▾"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                NameRow(h.sym + (if (open) "  ▴" else "  ▾"), h.dca)
                 Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (weakBargain(h.valuation(), h.fund)) Text("⚠ ถูกแต่" + qualityWord(h.fund), fontSize = 12.sp, color = F_ORANGE)
                 else Text(qualityWord(h.fund), fontSize = 12.sp, color = F_INK)
@@ -1288,7 +1303,7 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
                 h.valuation() != null -> " · เทียบกับอดีตของหุ้นเอง"
                 else -> ""
             }, h.valuation())
-            ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล", FundScore.emaScore(h.distFor(weekly), weekly && h.emaDistW != null))
+            ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล" + (if (h.dca) "\nวงเขียว = อยู่ใน DCA Zone" else ""), FundScore.emaScore(h.distFor(weekly), weekly && h.emaDistW != null))
             Text("กำไร", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
             ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ", Bar.held(Bar.share(qualityPart(h.quality, "กำไรไม่ลด"))))
             ExplainRow("กำไรโตต่อปี", growth?.removeSuffix("/ปี"), "ระยะยาว ไม่พึ่งปีล่าสุด", Bar.growth(Bar.percent(growth)))
@@ -1444,6 +1459,7 @@ private fun FundList(
                                 Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
                                     Text("${i + 1}", color = Tone.onMain, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
+                                if (r.dca) DcaRing()
                                 Spacer(Modifier.weight(1f))
                                 ChartBtn(r.sym, r.sector)
                             }
@@ -1468,7 +1484,7 @@ private fun FundList(
                 ) {
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                        NameRow(r.sector, r.dca)
                         Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                         Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                         WarnLines(r.err, r.warn, r.oneMeasure())
@@ -1491,7 +1507,7 @@ private fun FundList(
                 ) {
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                        NameRow(r.sector, r.dca)
                         Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                         WarnLines(r.err, r.warn, r.oneMeasure())
                         PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
@@ -1513,7 +1529,7 @@ private fun FundList(
                 ) {
                     Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                        NameRow(r.sector, r.dca)
                         Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                         Text("ปันผล " + fPlain(r.dyld ?: r.yld) + (if (r.fund != null) " · " + qualityWord(r.fund) else ""), fontSize = 12.sp, color = F_INK)
                         WarnLines(r.err, r.warn, r.oneMeasure())
@@ -1537,7 +1553,7 @@ private fun FundList(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    NameRow(r.sector, r.dca)
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                     WarnLines(r.err, r.warn, r.oneMeasure())
@@ -1559,6 +1575,7 @@ private val SCORE_HELP = listOf(
     "คะแนนรวม" to "ถูกแพง 60 · พื้นฐาน 25 · EMA200 15\nกองปันผล: ถูกแพง 45 · พื้นฐาน 20 · ปันผล 20 · EMA200 15",
     "หลอดสี" to "ยาวและเขียว = ดี (60 ขึ้นไป) · เหลือง = กลาง · สั้นและแดง = แย่ (ต่ำกว่า 40)\nตัวที่ไม่มีหลอด = ไม่ใช้คิดคะแนน\nอัตราปันผล: เต็มหลอดที่ 15%",
     "ป้าย" to "ดูจากความถูกแพงอย่างเดียว เทียบอดีตของตัวเอง\nถูก = 60 ขึ้นไป · แพง = ต่ำกว่า 40\nถูก ⚠ = ราคาถูกแต่พื้นฐานอ่อน",
+    "วงเขียว ○ = DCA Zone" to "แท่งสัปดาห์นี้หรือสัปดาห์ก่อนแตะเส้น EMA200 สัปดาห์ และราคายังห่างเส้นไม่เกิน 5%\nบอกจังหวะทยอยซื้อเท่านั้น ไม่ใช้คิดคะแนน แตะแล้วลงต่อก็มี",
     "กองทั่วไป" to "P/E ปีนี้ 40 · กำไรเฉลี่ย 5 ปี 40 · P/E ล่วงหน้า 20",
     "พลังงาน วัสดุ" to "P/E 40 · กำไรเฉลี่ย 5 ปี 60",
     "สาธารณูปโภค อสังหาฯ" to "P/E 30 · ปันผล 40 · ปันผลเทียบพันธบัตร 30",
@@ -1659,7 +1676,10 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                 Spacer(Modifier.weight(1f))
                 ChartBtn(r.sym, r.sector)
             }
-            Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
+                if (r.dca) DcaRing(true)
+            }
             Text(
                 when {
                     r.parent == CUSTOM_PARENT -> "เลือกเอง · " + r.alt
@@ -1754,7 +1774,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
             ) {
                 Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(r.sector, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                    NameRow(r.sector, r.dca)
                     Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                     WarnLines(r.err, r.warn, r.oneMeasure())

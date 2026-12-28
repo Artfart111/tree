@@ -124,4 +124,12 @@ assert fs.clean_holdings(rows, date(2026, 10, 1), [], day) is None      # old
 assert fs.clean_holdings(rows[:9], day, [], day) is None                 # incomplete
 assert fs.clean_holdings(rows, day, ["X", "Y", "AA"], day) is None       # another fund
 assert len(fs.SET50_STOCKS) == len(set(fs.SET50_STOCKS)) == 15
+# DCA zone: a weekly candle on the EMA200 this week or last, price still near the line
+flat_w = [(101, 99, 100)] * 250
+assert fs.dca_zone(flat_w)
+assert not fs.dca_zone(flat_w[:150])                                          # line does not exist yet
+assert fs.dca_zone(flat_w + [(104, 101.5, 103)])                              # touched last week, still near
+assert not fs.dca_zone(flat_w + [(104, 101.5, 103)] * 2)                      # two weeks clear of it
+assert not fs.dca_zone(flat_w + [(110, 99, 109)])                             # touched, but already 9% away
+assert not fs.dca_zone(flat_w + [(100, 85, 86)])                              # fell through it
 print("all valuation tests passed")

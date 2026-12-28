@@ -159,6 +159,34 @@ def history(sym, period="2y", interval="1d"):
     return []
 
 
+def dca_zone(bars):
+    """True when the weekly candle of this week or last touched its EMA200 and the price is still within 5% of the line.
+
+    bars = [(high, low, close)], oldest first. Same rule as DcaZone in Chart.kt; shown only, never scored.
+    """
+    if len(bars) < 201:
+        return False
+    k = 2 / 201
+    e = before = sum(b[2] for b in bars[:200]) / 200
+    for b in bars[200:]:
+        before, e = e, b[2] * k + e * (1 - k)
+    touched = any(low <= line <= high for (high, low, _), line in zip(bars[-2:], (before, e)))
+    return touched and abs(bars[-1][2] / e - 1) <= 0.05
+
+
+def in_dca_zone(sym):
+    """The whole weekly history, so the line is the one drawn in the app's chart."""
+    for attempt in range(2):
+        try:
+            h = yf.Ticker(sym).history(period="max", interval="1wk", auto_adjust=False).dropna(subset=["High", "Low", "Close"])
+            if len(h):
+                return dca_zone([(float(a), float(b), float(c)) for a, b, c in zip(h["High"], h["Low"], h["Close"])])
+        except Exception as e:  # noqa: BLE001
+            print(f"  weekly {sym}: {e}", file=sys.stderr)
+        time.sleep(2 * (attempt + 1))
+    return False
+
+
 def closes(sym, period="2y", interval="1d"):
     return [v for _, v in history(sym, period, interval)]
 
@@ -272,7 +300,7 @@ def fetch_stock(sym):
             "group": SECTOR_FUND.get(i.get("sector")) if i.get("country") == "United States" else None,
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
-            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv}
+            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, "dca": in_dca_zone(sym)}
 
 
 def statements(sym, industry):
@@ -486,7 +514,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund,
         "growthMed": weighted(holdings, "growthMed"), "upShare": weighted(holdings, "upShare"), **dict(zip(("debtLabel", "debt"), fund_debt(holdings))), "peRef": None, "factors": [],
-        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
+        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w, "dca": in_dca_zone(idx),
         **({"chg1y": price / old[-1] - 1} if other and old else {}),
         **dict(zip(("dyld", "dgrow", "dyears"), div_stats(sym, price) if parent == DIV_PARENT and kind != "ref" else (None, None, None))),
     }
@@ -766,7 +794,7 @@ def main():
         k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
         src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
         if src and src.get("score") is not None and r.get("price") is not None:
-            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "warn", "err", "score"):
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "dca", "factors", "val", "valParts", "warn", "err", "score"):
                 r[f] = src.get(f)
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:

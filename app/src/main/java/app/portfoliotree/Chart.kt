@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -72,7 +73,41 @@ class ChartData(
     val dEma: List<Double?>, val wEma: List<Double?>
 )
 
+/** Times to buy bit by bit: weekly candles touching the weekly EMA200. Shown only, never part of the score. */
+object DcaZone {
+    /** Touches this many weeks apart or less belong to one ring. */
+    private const val JOIN = 8
+    private fun touch(c: Candle, e: Double?) = e != null && c.l <= e && e <= c.h
+
+    /** First and last week of every zone. */
+    fun zones(w: List<Candle>, ema: List<Double?>): List<IntRange> {
+        val out = ArrayList<IntRange>()
+        for (i in w.indices) if (touch(w[i], ema[i])) {
+            val p = out.lastOrNull()
+            if (p != null && i - p.last <= JOIN) out[out.size - 1] = p.first..i else out.add(i..i)
+        }
+        return out
+    }
+
+    /** Touched this week or last, and the price is still within 5% of the line. Same rule as dca_zone in fund_scan.py. */
+    fun now(w: List<Candle>, ema: List<Double?>): Boolean {
+        val e = ema.lastOrNull() ?: return false
+        return (maxOf(w.size - 2, 0) until w.size).any { touch(w[it], ema[it]) } && abs(w.last().c / e - 1) <= 0.05
+    }
+
+    /** The zones of [w] as positions in [cs], the daily or weekly candles on the chart. */
+    fun on(cs: List<Candle>, w: List<Candle>, zones: List<IntRange>): List<IntRange> = zones.mapNotNull { z ->
+        val a = cs.binarySearchBy(w[z.first].t) { it.t }.let { if (it < 0) -it - 1 else it }
+        val b = cs.binarySearchBy(w[z.last].t + 6 * 86400) { it.t }.let { if (it < 0) -it - 2 else it }
+        if (a <= b && a < cs.size) a..b else null
+    }
+}
+
 object ChartLoader {
+    /** For names scanned on the phone; the cloud sends the answer for the rest. */
+    fun inDcaZone(sym: String): Boolean = candles(sym, "1wk").let { DcaZone.now(it, emaSeries(it)) }
+
+
     private fun candles(sym: String, interval: String): List<Candle> {
         val res = YF.chartAll(sym, interval)
         val ts = res.optJSONArray("timestamp") ?: return emptyList()
@@ -247,7 +282,11 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         AppButton(onBack) { Text("‹ กลับ") }
-        Text(sym, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Tone.ink)
+        val inZone = remember(data) { data?.let { DcaZone.now(it.w, it.wEma) } ?: false }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(sym, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Tone.ink)
+            if (inZone) DcaRing(true)
+        }
         Text(title, fontSize = 13.sp, color = Tone.muted)
         val d = data
         if (d == null) {
@@ -265,6 +304,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         val total = cs.size
         val weekLine = remember(d, tf) { if (tf == 1) d.wEma else cs.map { emaAt(d.w, d.wEma, it.t) } }
         val dayLine = remember(d, tf) { if (tf == 0) d.dEma else cs.map { emaAt(d.d, d.dEma, it.t) } }
+        val zones = remember(d, tf) { if (tf == 2) emptyList() else DcaZone.on(cs, d.w, DcaZone.zones(d.w, d.wEma)) }
         // candles on screen after a reset (double tap); set by the range and timeframe chips
         var home by remember(d) {
             val n = if (rangeIdx >= 0) PRESETS[tf][rangeIdx] else TF_BARS.toInt()
@@ -485,6 +525,21 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     }
                     line(weekLine, C_WEEK)
                     line(dayLine, C_DAY)
+                    // rings where weekly candles touch the weekly EMA200, smaller when many years are on screen
+                    val far = spanDays > 3000
+                    val ring = (if (far) 5.dp else 8.dp).toPx()
+                    for (z in zones) {
+                        if (z.last < first || z.first > last) continue
+                        var top = Double.MAX_VALUE
+                        var bot = -Double.MAX_VALUE
+                        for (i in z) weekLine[i]?.let { top = minOf(top, it); bot = maxOf(bot, it) }
+                        if (top > bot) continue
+                        val rx = maxOf(ring, (x(z.last) - x(z.first)) / 2 + ring * 0.6f)
+                        val ry = ring + (y(top) - y(bot)) / 2
+                        val cx = (x(z.first) + x(z.last)) / 2
+                        val cy = (y(top) + y(bot)) / 2
+                        drawOval(Tone.green, Offset(cx - rx, cy - ry), Size(rx * 2, ry * 2), style = Stroke((if (far) 1.2.dp else 2.dp).toPx()))
+                    }
                     // last price: dashed line across the plot
                     val lastC = cs[total - 1]
                     val lastCol = if (lastC.c >= (if (total > 1) cs[total - 2].c else lastC.o)) C_UP else C_DOWN
@@ -536,6 +591,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             "เลื่อนและซูม" to "ลากเพื่อเลื่อน · ถ่างหรือหุบสองนิ้วเพื่อซูม · แตะสองครั้งเพื่อรีเซ็ต · » กลับแท่งล่าสุด",
             "ดูราคาแต่ละวัน" to "กดค้างแล้วลาก",
             "เส้น" to "น้ำเงิน W = EMA200 สัปดาห์ · ส้ม D = EMA200 วัน",
+            "วงเขียว = DCA Zone" to "แท่งสัปดาห์แตะเส้น EMA200 สัปดาห์ ใช้ดูจังหวะทยอยซื้อ\nแตะแล้วลงต่อก็มี ควรดูความถูกแพงและพื้นฐานด้วย",
             "ข้อมูล" to "Yahoo Finance"
         ), Modifier.padding(top = 8.dp))
     }
