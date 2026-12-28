@@ -163,7 +163,7 @@ fun ChartBtn(sym: String, title: String) {
     val open = LocalChart.current
     Text(
         "📈", fontSize = 15.sp,
-        modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color.White)
+        modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).background(Tone.card)
             .border(1.dp, TAP_EDGE, RoundedCornerShape(10.dp))
             .clickable { open(sym, title) }.padding(horizontal = 8.dp, vertical = 6.dp)
     )
@@ -171,10 +171,10 @@ fun ChartBtn(sym: String, title: String) {
 
 private val C_UP = Color(0xFF26A69A)
 private val C_DOWN = Color(0xFFEF5350)
-private val C_WEEK = Color(0xFF2962FF)
+private val C_WEEK = Color(0xFF6E9BFF)
 private val C_DAY = Color(0xFFFF9800)
-private val C_GRID = Color(0xFFF0F3FA)
-private val C_TAG = Color(0xFF363A45)
+private val C_GRID = Color(0xFF263857)
+private val C_TAG = Color(0xFFDCE6F7)
 private val PAD_R = 60.dp
 
 private fun dateOf(t: Long): String =
@@ -221,9 +221,9 @@ private const val TF_BARS = 150f
 @Composable
 private fun ChartChip(label: String, on: Boolean, click: () -> Unit) {
     Text(
-        label, fontSize = 13.sp, color = if (on) Color.White else Color(0xFF111827),
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) Color(0xFF13233F) else Color.White)
-            .border(1.dp, if (on) Color(0xFF13233F) else TAP_EDGE, RoundedCornerShape(50))
+        label, fontSize = 13.sp, color = if (on) Tone.onMain else Tone.ink,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) Tone.main else Tone.card)
+            .border(1.dp, if (on) Tone.main else TAP_EDGE, RoundedCornerShape(50))
             .clickable { click() }.padding(horizontal = 14.dp, vertical = 6.dp)
     )
 }
@@ -247,16 +247,16 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         AppButton(onBack) { Text("‹ กลับ") }
-        Text(sym, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFF111827))
-        Text(title, fontSize = 13.sp, color = Color(0xFF4B5563))
+        Text(sym, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Tone.ink)
+        Text(title, fontSize = 13.sp, color = Tone.muted)
         val d = data
         if (d == null) {
             if (error != null) {
-                Text(error.orEmpty(), fontSize = 13.sp, color = Color(0xFF8A3A06), modifier = Modifier.padding(top = 16.dp))
+                Text(error.orEmpty(), fontSize = 13.sp, color = Tone.red, modifier = Modifier.padding(top = 16.dp))
                 AppButton({ tryNo++ }) { Text("ลองใหม่") }
             } else {
-                Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color(0xFF13233F)) }
-                Text("กำลังโหลดประวัติราคาทั้งหมด…", fontSize = 12.sp, color = Color(0xFF4B5563))
+                Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Tone.main) }
+                Text("กำลังโหลดประวัติราคาทั้งหมด…", fontSize = 12.sp, color = Tone.muted)
             }
             return@Column
         }
@@ -289,7 +289,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         }
 
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("TF", fontSize = 12.sp, color = Color(0xFF4B5563), modifier = Modifier.width(34.dp))
+            Text("TF", fontSize = 12.sp, color = Tone.muted, modifier = Modifier.width(34.dp))
             TF_LABELS.forEachIndexed { i, l -> ChartChip(l, tf == i) {
                 if (tf != i) {
                     // keep the candle width like TradingView: a longer timeframe reaches further back
@@ -301,14 +301,14 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             } }
         }
         Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("ช่วง", fontSize = 12.sp, color = Color(0xFF4B5563), modifier = Modifier.width(34.dp))
+            Text("ช่วง", fontSize = 12.sp, color = Tone.muted, modifier = Modifier.width(34.dp))
             RANGE_LABELS.forEachIndexed { i, l -> ChartChip(l, rangeIdx == i && !zoomed) {
                 show(PRESETS[tf][i].toFloat(), total)
                 rangeIdx = i
             } }
         }
         if (total == 0) {
-            Text("ไม่มีข้อมูลราคา", fontSize = 13.sp, color = Color(0xFF4B5563), modifier = Modifier.padding(top = 16.dp))
+            Text("ไม่มีข้อมูลราคา", fontSize = 13.sp, color = Tone.muted, modifier = Modifier.padding(top = 16.dp))
             return@Column
         }
 
@@ -343,7 +343,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         }
         fun goLatest() { right = total + count * 0.03f }
 
-        Box(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(Color.White)) {
+        Box(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(Tone.card)) {
             Canvas(
                 Modifier.fillMaxSize().onSizeChanged { cw = it.width.toFloat() }
                     .pointerInput(d, tf, total) {
@@ -432,8 +432,8 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                 hi += span * 0.05
                 fun y(v: Double) = (padT + (hi - v) / (hi - lo) * priceH).toFloat()
 
-                val labelPaint = android.graphics.Paint().apply { color = 0xFF787B86.toInt(); textSize = 10.sp.toPx(); isAntiAlias = true }
-                val tagPaint = android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt(); textSize = 9.5f.sp.toPx(); isAntiAlias = true; isFakeBoldText = true }
+                val labelPaint = android.graphics.Paint().apply { color = 0xFFA9B6CC.toInt(); textSize = 10.sp.toPx(); isAntiAlias = true }
+                val tagPaint = android.graphics.Paint().apply { color = 0xFF0F1B30.toInt(); textSize = 9.5f.sp.toPx(); isAntiAlias = true; isFakeBoldText = true }
                 fun tag(text: String, cy: Float, bg: Color) {
                     val th = 16.dp.toPx()
                     val top = (cy - th / 2).coerceIn(0f, size.height - padB - th)
@@ -512,8 +512,8 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     val cxp = x(ci).coerceIn(0f, w)
                     val cyp = cp.y.coerceIn(padT, padT + hAll)
                     val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                    drawLine(Color(0xFF787B86), Offset(cxp, 0f), Offset(cxp, size.height - padB), 1.5f, pathEffect = dash)
-                    drawLine(Color(0xFF787B86), Offset(0f, cyp), Offset(w, cyp), 1.5f, pathEffect = dash)
+                    drawLine(Tone.muted, Offset(cxp, 0f), Offset(cxp, size.height - padB), 1.5f, pathEffect = dash)
+                    drawLine(Tone.muted, Offset(0f, cyp), Offset(w, cyp), 1.5f, pathEffect = dash)
                     val price = hi - (cyp - padT) / priceH * (hi - lo)
                     tag(px(price), cyp, C_TAG)
                     val dl = dateOf(cs[ci].t)
@@ -525,9 +525,9 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             }
             if (right < total - 1f) {
                 Text(
-                    "»", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF363A45),
+                    "»", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tone.ink,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = PAD_R + 8.dp, bottom = 28.dp)
-                        .clip(RoundedCornerShape(50)).background(Color(0xFFF0F3FA)).border(1.dp, TAP_EDGE, RoundedCornerShape(50)).clickable { goLatest() }
+                        .clip(RoundedCornerShape(50)).background(Tone.raised).border(1.dp, TAP_EDGE, RoundedCornerShape(50)).clickable { goLatest() }
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }

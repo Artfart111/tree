@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,25 +63,23 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 
-private val demoNavy = Color(0xFF162A42)
-private val demoBackground = Color(0xFFF2F5F7)
 
 private val groupColors = mapOf(
-    DemoGroup.GROWTH to Color(0xFF245AB8), DemoGroup.CORE to Color(0xFF087E88),
-    DemoGroup.DEFENSIVE to Color(0xFF23704E), DemoGroup.BONDS to Color(0xFF6B4BA8),
-    DemoGroup.CASH to Color(0xFF6B7280), DemoGroup.GOLD to Color(0xFFAA7515),
-    DemoGroup.BITCOIN to Color(0xFFBD562B), DemoGroup.CYCLICAL to Color(0xFF5C7A29),
-    DemoGroup.DIVIDEND to Color(0xFFB0457A),
-    DemoGroup.CUSTOM_ETF to Color(0xFF0F766E), DemoGroup.CUSTOM_STOCK to Color(0xFF9A3412)
+    DemoGroup.GROWTH to Color(0xFF6E9BFF), DemoGroup.CORE to Color(0xFF3FB8C4),
+    DemoGroup.DEFENSIVE to Color(0xFF5CC08F), DemoGroup.BONDS to Color(0xFFA58BE8),
+    DemoGroup.CASH to Color(0xFF8C99AE), DemoGroup.GOLD to Color(0xFFE0B04A),
+    DemoGroup.BITCOIN to Color(0xFFF0905C), DemoGroup.CYCLICAL to Color(0xFFA3C45E),
+    DemoGroup.DIVIDEND to Color(0xFFE586B5),
+    DemoGroup.CUSTOM_ETF to Color(0xFF49C7B8), DemoGroup.CUSTOM_STOCK to Color(0xFFE8866A)
 )
 
 class DemoActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        lightEdgeToEdge()
+        darkEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = demoNavy, background = demoBackground, surface = demoBackground)) {
-                Surface(Modifier.fillMaxSize(), color = demoBackground) {
+            AppTheme {
+                Surface(Modifier.fillMaxSize(), color = Tone.bg) {
                     DemoScreen(this@DemoActivity)
                 }
             }
@@ -284,14 +281,14 @@ private fun DemoScreen(activity: DemoActivity) {
                 for (alternative in DemoMode.entries) {
                     val result = results[alternative]?.value
                     Surface(
-                        border = BorderStroke(if (mode == alternative) 2.dp else 1.dp, if (mode == alternative) demoNavy else TAP_EDGE),
+                        border = BorderStroke(if (mode == alternative) 2.dp else 1.dp, if (mode == alternative) Tone.main else TAP_EDGE),
                         modifier = Modifier.weight(1f).clickable {
                             picked = alternative
                             group = null
                             DemoStore.rememberRun(activity, alternative, style)
                         },
                         shape = MaterialTheme.shapes.medium,
-                        color = if (mode == alternative) MaterialTheme.colorScheme.primaryContainer else Color.White
+                        color = if (mode == alternative) Tone.raised else Tone.card
                     ) {
                         Column(Modifier.padding(horizontal = 7.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(alternative.label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
@@ -493,7 +490,7 @@ private val commonRules = listOf(
 
 @Composable
 private fun DemoValue(change: Double) {
-    val color = if (change < 0.0) Color(0xFF9A3029) else Color(0xFF1C684B)
+    val color = if (change < 0.0) Tone.red else Tone.green
     Text(pctText(change * 100), color = color, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
 }
 

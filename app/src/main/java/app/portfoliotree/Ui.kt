@@ -7,7 +7,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
@@ -20,6 +25,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,13 +47,66 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Outline of everything that can be tapped, on every screen. */
-internal val TAP_EDGE = Color(0xFF9AA3AF)
+/** The app's one palette: navy surfaces and buttons. Red, yellow and green are kept for scores and for profit and loss. */
+internal object Tone {
+    val bg = Color(0xFF0F1B30)
+    val card = Color(0xFF1A2944)
+    val raised = Color(0xFF24365A)
+    val ink = Color(0xFFF1F5FB)
+    val muted = Color(0xFFA9B6CC)
+    /** Outline of buttons, and the fainter one of cards that only show information. */
+    val edge = Color(0xFF6F84AB)
+    val line = Color(0xFF33466A)
+    val track = Color(0xFF2E4064)
+    /** Filled buttons and whatever is selected, with the text on top of it. */
+    val main = Color(0xFFDCE6F7)
+    val onMain = Color(0xFF13233F)
+    val accent = Color(0xFF9DBDF5)
+    val red = Color(0xFFF07A70)
+    val yellow = Color(0xFFE8B931)
+    val green = Color(0xFF45C486)
+    val redBg = Color(0xFF4A252C)
+    val yellowBg = Color(0xFF43391C)
+    val greenBg = Color(0xFF17432F)
+}
 
-/** For screens that are always light: dark clock and battery icons even when the phone itself is in dark mode. */
-internal fun ComponentActivity.lightEdgeToEdge() {
+internal val TAP_EDGE = Tone.edge
+
+@Composable
+internal fun AppTheme(content: @Composable () -> Unit) = MaterialTheme(
+    colorScheme = darkColorScheme(
+        primary = Tone.main, onPrimary = Tone.onMain, primaryContainer = Tone.raised, onPrimaryContainer = Tone.ink,
+        secondary = Tone.accent, onSecondary = Tone.onMain, secondaryContainer = Tone.main, onSecondaryContainer = Tone.onMain,
+        tertiary = Tone.accent, onTertiary = Tone.onMain, tertiaryContainer = Tone.raised, onTertiaryContainer = Tone.ink,
+        background = Tone.bg, onBackground = Tone.ink, surface = Tone.bg, onSurface = Tone.ink,
+        surfaceVariant = Tone.card, onSurfaceVariant = Tone.muted, surfaceTint = Tone.card,
+        outline = Tone.edge, outlineVariant = Tone.line, error = Tone.red, onError = Tone.onMain,
+        errorContainer = Tone.redBg, onErrorContainer = Tone.red,
+        surfaceBright = Tone.raised, surfaceDim = Tone.bg, surfaceContainerLowest = Tone.bg, surfaceContainerLow = Tone.card,
+        surfaceContainer = Tone.card, surfaceContainerHigh = Tone.card, surfaceContainerHighest = Tone.card
+    ), content = content
+)
+
+/** Every screen is dark, so the clock and battery icons are light whatever the phone's own mode is. */
+internal fun ComponentActivity.darkEdgeToEdge() {
     val clear = android.graphics.Color.TRANSPARENT
-    enableEdgeToEdge(SystemBarStyle.light(clear, clear), SystemBarStyle.light(clear, clear))
+    enableEdgeToEdge(SystemBarStyle.dark(clear), SystemBarStyle.dark(clear))
+}
+
+/** Red under 40, yellow under 60, green from there: the same limits as the cheap / fair / dear label. */
+internal fun scoreColor(score: Double): Color = Math.round(score).let {  // judged as shown, so a visible 60 is green
+    if (it >= FundScore.CHEAP) Tone.green else if (it >= FundScore.DEAR) Tone.yellow else Tone.red
+}
+
+/** A 0-100 score as a bar in one colour: long and green is good, short and red is bad. No score, no bar. */
+@Composable
+internal fun PowerBar(score: Double?, modifier: Modifier = Modifier, height: Dp = 8.dp) {
+    if (score == null) return
+    val part = (score / 100).coerceIn(0.03, 1.0).toFloat()
+    Box(
+        modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(50)).background(Tone.track)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo((score / 100).toFloat().coerceIn(0f, 1f), 0f..1f) }
+    ) { Box(Modifier.fillMaxWidth(part).fillMaxHeight().clip(RoundedCornerShape(50)).background(scoreColor(score))) }
 }
 
 /** The app's ordinary button. Always framed, so it never looks like plain text; [danger] marks deleting. */
@@ -52,12 +115,11 @@ internal fun AppButton(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, danger: Boolean = false,
     compact: Boolean = false, content: @Composable RowScope.() -> Unit
 ) {
-    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val ink = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     OutlinedButton(
         onClick, modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp), enabled = enabled,
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = if (light) Color.White else Color.Transparent, contentColor = ink),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = Tone.raised, contentColor = ink),
         border = BorderStroke(1.dp, if (!enabled) TAP_EDGE.copy(alpha = 0.4f) else if (danger) ink else TAP_EDGE),
         contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 14.dp, vertical = 8.dp), content = content
     )
