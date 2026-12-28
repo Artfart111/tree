@@ -38,11 +38,17 @@ def middle(v):
 
 
 def steady_growth(v):
+    """See _steady. None when most years started from a loss: growth out of a loss is not a percentage."""
+    real = [b / a - 1 for a, b in zip(v, v[1:]) if a > 0]
+    return _steady(v, [max(-1.0, x) for x in real]) if len(real) >= 2 and len(real) * 2 >= len(v) - 1 else None
+
+
+def _steady(v, ch):
     """Yearly growth that survives without the latest year: the lower of the middle year and the long trend before it.
 
     Profits that swing up and down show a healthy-looking middle year, and a boom lifts the trend; the lower one does neither.
     """
-    med = middle(changes(v))
+    med = middle(ch)
     if len(v) < 6:
         return med
     a, b = (v[0] + v[1]) / 2, (v[-3] + v[-2]) / 2
@@ -88,11 +94,11 @@ def quality(eps_years, nets, revenues, margin, roe, debt_score):
         level = clamp01((now + sum(ms) / len(ms)) / 2 / 0.30) if ms else clamp01(now / 0.30)
         kept = [b - a >= MARGIN_SLIP for a, b in zip(ms, ms[1:])]
         m = 0.6 * level + 0.4 * sum(kept) / len(kept) if kept else level
-    parts = [(steady, 0.35), (clamp01(med / 0.15), 0.25), (m, 0.20), (None if roe is None else clamp01(roe / 0.30), 0.10), (debt_score, 0.10)]
+    parts = [(steady, 0.35), (None if med is None else clamp01(med / 0.15), 0.25), (m, 0.20), (None if roe is None else clamp01(roe / 0.30), 0.10), (debt_score, 0.10)]
     ok = [(a, b) for a, b in parts if a is not None]
     score = 100 * sum(a * b for a, b in ok) / sum(b for _, b in ok)
     if not long:
         score = min(score, SHORT_CAP)
     kept_n = sum(1 for x in ch if x >= FLAT)
-    text = f"กำไรไม่ลด {kept_n}/{len(ch)} ปี · โตสม่ำเสมอ {med * 100:+.0f}%/ปี · แย่สุด {worst * 100:+.0f}%" + ("" if long else " · ประวัติสั้น")
+    text = f"กำไรไม่ลด {kept_n}/{len(ch)} ปี · " + ("เคยขาดทุน" if med is None else f"โตสม่ำเสมอ {med * 100:+.0f}%/ปี") + f" · แย่สุด {worst * 100:+.0f}%" + ("" if long else " · ประวัติสั้น")
     return score, med, up, text

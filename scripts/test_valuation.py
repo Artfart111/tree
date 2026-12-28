@@ -58,7 +58,7 @@ jump = [(t, p * (5 if t > boom[55][0] else 1)) for t, p in wob]  # its price ros
 chip = {"weight": 0.4, "ey": va.ey_series(jump, boom, steady=True), "eyraw": va.ey_series(jump, boom), "fey": va.forward_ey(jump, boom, 5)}
 rest = [{"weight": 0.1, "ey": va.ey_series(wob, q, steady=True), "eyraw": va.ey_series(wob, q), "fey": va.forward_ey(wob, q, 16)} for _ in range(8)]
 v, parts, warn = va.fund_valuation(va.FORWARD, rest + [chip], wob, [], [], NOW)
-assert warn and parts[1]["weight"] == 0.2 and parts[-1]["weight"] == 0.0 and parts[-1]["score"] > parts[0]["score"]
+assert warn and parts[2]["weight"] == 0.1 and parts[-1]["weight"] == 0.0 and parts[-1]["score"] > parts[0]["score"]
 v, parts, warn = va.fund_valuation(va.FORWARD, rest, wob, [], [], NOW)
 assert warn is None and parts[1]["weight"] == 0.4
 # Quality: steady growth beats one spectacular year
@@ -93,4 +93,21 @@ jump = va.inflation_trend({(y, m): 100 * 1.02 ** (y - 1990 + m / 12) * (1.05 if 
 assert 2.3 < jump(2021, 1) < 3.2, jump(2021, 1)  # one bad year moves it a little, not by 5 points
 assert va.extra_yield_score([(i, i) for i in range(40)]) == 100 * 39 / 40 and va.extra_yield_score([(i, -i) for i in range(40)]) == 0
 assert va.extra_yield_score([]) is None
+# US stocks: this year's and 5-year average profits count the same
+both = {"ey": va.ey_series(wob, q, steady=True), "ey5": va.ey_series(wob, q, 5)}
+assert va.stock_valuation(both, None, NOW) == own  # abroad only this year's
+assert va.stock_valuation(both, 40, NOW) is not None
+assert va.stock_valuation(one, None, NOW + 200 * 86400) is None  # reports stopped half a year ago
+# Currencies: pence against pounds, and profits that already fit stay untouched
+last4 = sum(e for _, e in q[-4:])
+fair = px[-1][1] / last4
+pounds = [(t, e / 100) for t, e in q]
+near(va.match_currency(px, pounds, [(True, lambda t: 100.0)], fair)[-1][1], q[-1][1], 1e-9)
+half = [(t, e if i < len(q) - 12 else e / 100) for i, (t, e) in enumerate(q)]  # older reports already in the right currency
+assert all(abs(a[1] - b[1]) < 1e-9 for a, b in zip(va.match_currency(px, half, [(True, lambda t: 100.0)], fair), q))
+assert va.match_currency(px, q, [(True, lambda t: 100.0)], fair) is q
+assert va.match_currency(px, q, [(True, lambda t: 1.1)], fair * 4) is q  # a one-off profit, not a currency
+# Growth out of a loss is not a percentage
+assert qa.steady_growth([-3, -2, -1, 1, 2]) is None
+assert qa.quality([-3, -2, -1, -0.5, 1, 2, 2.5], [1, 2, 3], [9, 9, 9], 0.1, 0.1, 1)[1] is None
 print("all valuation tests passed")
