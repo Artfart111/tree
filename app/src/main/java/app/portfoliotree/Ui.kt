@@ -8,6 +8,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -71,6 +74,16 @@ internal object Tone {
 }
 
 internal val TAP_EDGE = Tone.edge
+
+/** Green ring after a name: it is in its DCA zone now (see DcaZone). */
+@Composable
+internal fun DcaRing(label: Boolean = false) {
+    Box(
+        Modifier.padding(start = 8.dp).size(12.dp).border(2.dp, Tone.green, RoundedCornerShape(50))
+            .semantics { contentDescription = "อยู่ใน DCA Zone" }
+    )
+    if (label) Text("DCA Zone", fontSize = 12.sp, color = Tone.green, modifier = Modifier.padding(start = 5.dp))
+}
 
 @Composable
 internal fun AppTheme(content: @Composable () -> Unit) = MaterialTheme(
