@@ -1,41 +1,30 @@
-import io,time,json,re,urllib.request,pandas as pd
-import fund_scan as f, valuation as va
-UA={"User-Agent":"Mozilla/5.0"}
-live={r["sym"]:r for r in json.load(open("scripts/live.json"))["rows"]}
-seen={h["sym"] for r in live.values() for h in r["holdings"]}
-def spdr(s):
-    b=urllib.request.urlopen(urllib.request.Request(f"https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{s.lower()}.xlsx",headers=UA),timeout=60).read()
-    x=pd.read_excel(io.BytesIO(b),header=None); i=next(k for k in range(15) if "Ticker" in [str(v) for v in x.iloc[k]])
-    h=[str(v) for v in x.iloc[i]]; y=x.iloc[i+1:]; y.columns=h
-    if s=="XLK": print("HEAD",h,[str(v) for v in x.iloc[:i,1]])
-    o=[]
-    for _,r in y.iterrows():
-        t=str(r["Ticker"]).strip(); w=f.num(r["Weight"])
-        if re.fullmatch(r"[A-Z.]{1,6}",t) and w: o.append((t.replace(".","-"),str(r["Name"]),w/100))
-    return sorted(o,key=lambda z:-z[2])
-t0=time.time(); tnx=[]; m=f.load_macro(); tnx=m["y10"]; out=[]
-S={}
-for s,_,n in f.SECTORS:
-    try: hs=spdr(s)
-    except Exception as e: print("FAILSRC",s,repr(e)[:100]); continue
-    print("SRC",s,len(hs),[x[0] for x in hs[:17]],"yahoo same10",len({x[0] for x in hs[:10]}&{h["sym"] for h in live[s]["holdings"]}))
-    S[s]=[f.stock(a,b,w) for a,b,w in hs[:15]]
-print("TIME stocks",round(time.time()-t0))
-now=time.time(); med={}
-for s in S:
-    for h in S[s]: h["loss"]=va.losing_money(h,va.stock_valuation(h,None,now))
-new=[]
-for s in S:
-    meth=va.METHOD.get(s) or va.FORWARD; wpx=f.history(s,"10y","1wk"); dv=f.dividends(s)
-    r=[]
-    for k in (10,15):
-        hs=S[s][:k]; v,p,w=va.fund_valuation(meth,hs,wpx,dv,tnx,now); fu=f.weighted(hs,"fund"); r.append((round(sum(h["weight"] for h in hs)*100),v and round(v),round(fu),f.total(v,{"fund":fu,"emaDistW":live[s]["emaDistW"]})))
-        med[(s,k)]=f.median([va.latest_pe(f._STOCKS[h["sym"]]) for h in hs])
-    print("FUND",s,"top10",r[0],"top15",r[1],"peerPE",round(med[(s,10)],1),round(med[(s,15)],1))
-    for i,h in enumerate(S[s]):
-        o=[]
-        for k in (10,15):
-            v=None if h["loss"] else va.stock_valuation(f._STOCKS[h["sym"]],med[(s,k)],now); o.append(f.total(v,h))
-        h["o"]=o
-    g=lambda k,j:[h["sym"] for h in S[s][:k] if (h["o"][j] or 0)>=70 and (h["fund"] or 0)>=50]
-    print("PICK",s,"70+ in10",g(10,0),"in15",g(15,1),"new5",[(h["sym"],h["o"][1] and round(h["o"][1]),round(h["fund"] or 0),"seen" if h["sym"] in seen else "NEW") for h in S[s][10:15]])
+import json,statistics as st,yfinance as yf,time
+S=json.load(open("scripts/syms.json")); now=[]
+def run(names,lab):
+    ev={k:[] for k in("touch","above","below")}; allr=[]; n=0; per=[]
+    for i in range(0,len(names),40):
+        d=yf.download(names[i:i+40],period="max",interval="1wk",auto_adjust=False,group_by="ticker",progress=False,threads=True)
+        for s in names[i:i+40]:
+            try: x=d[s].dropna(subset=["Close"])
+            except Exception: continue
+            x=x[x.index>="1995"]
+            c=[float(v) for v in x["Close"]];a=[float(v) for v in x["Adj Close"]];l=[float(v) for v in x["Low"]];h=[float(v) for v in x["High"]]
+            if len(c)<320: continue
+            n+=1; e=c[0]; E=[]
+            for v in c: e+=(v-e)*2/201; E.append(e)
+            last=-99; t=lambda i:l[i]<=E[i]<=h[i]
+            if t(len(c)-1) or t(len(c)-2): now.append(s)
+            for i in range(200,len(c)-52):
+                f=a[i+52]/a[i]-1; dd=min(a[i:i+53])/a[i]-1; allr.append((f,dd))
+                if t(i):
+                    if i-last>8:
+                        up=sum(c[j]>E[j] for j in range(i-13,i))>=10
+                        ev["touch"].append((f,dd)); ev["above" if up else "below"].append((f,dd))
+                    last=i
+    def show(k,z):
+        f=sorted(q[0] for q in z)
+        if f: print("BT",lab,k,"n",len(f),"median1y",round(100*st.median(f),1),"mean",round(100*st.mean(f),1),"win%",round(100*sum(q>0 for q in f)/len(f)),"worst10%",round(100*f[len(f)//10]),"median maxdrop",round(100*st.median(q[1] for q in z),1),"drop>20%:",round(100*sum(q[1]<-.2 for q in z)/len(z)))
+    print("BT",lab,"symbols",n); show("anyweek",allr)
+    for k in ev: show(k,ev[k])
+F=[s for s in S["funds"] if s not in("SET50","BTC-USD","GLD")]
+run(F,"ETF"); run(["GLD","GC=F"],"GOLD"); run(["BTC-USD"],"BTC"); run(S["stocks"],"STOCK"); print("BT NOW",len(set(now)),sorted(set(now)))
