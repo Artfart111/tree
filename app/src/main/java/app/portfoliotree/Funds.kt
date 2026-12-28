@@ -1169,12 +1169,13 @@ fun FundsRoot(ctx: Context) {
 /** Cheap / fair / dear from the valuation alone, without quality or trend. */
 @Composable
 private fun ValueTag(value: Double?, loss: Boolean = false, weak: Boolean = false) {
+    val shown = value?.let { Math.round(it) }
     val (text, bg, fg) = when {
         loss -> Triple("ขาดทุน", F_RED_BG, F_RED)
-        value == null -> Triple("ข้อมูลไม่พอ", F_GRAY_BG, F_GRAY)
+        shown == null -> Triple("ข้อมูลไม่พอ", F_GRAY_BG, F_GRAY)
         weak -> Triple("ถูก ⚠", F_ORANGE_BG, F_ORANGE)
-        value >= FundScore.CHEAP -> Triple("ถูก", F_GREEN_BG, F_GREEN)
-        value >= FundScore.DEAR -> Triple("กลาง", F_ORANGE_BG, F_ORANGE)
+        shown >= FundScore.CHEAP -> Triple("ถูก", F_GREEN_BG, F_GREEN)
+        shown >= FundScore.DEAR -> Triple("กลาง", F_ORANGE_BG, F_ORANGE)
         else -> Triple("แพง", F_RED_BG, F_RED)
     }
     Text(
@@ -1198,7 +1199,7 @@ private fun tapLabel(label: String, open: Boolean) = label + if (open) "  ▴" e
 private fun Chevron() = Text("›", fontSize = 20.sp, color = F_MUTED, modifier = Modifier.padding(start = 8.dp))
 
 /** The bar in words, for anyone who cannot tell the colours apart. */
-private fun factorWord(f: Factor): String? = f.score?.takeIf { f.weight > 0 }?.let {
+private fun factorWord(f: Factor): String? = f.score?.takeIf { f.weight > 0 }?.let { Math.round(it) }?.let {
     val push = f.label.contains("แรงหนุน")
     if (it >= FundScore.CHEAP) (if (push) "หนุน" else "ถูก") else if (it >= FundScore.DEAR) "กลาง" else if (push) "ถ่วง" else "แพง"
 }

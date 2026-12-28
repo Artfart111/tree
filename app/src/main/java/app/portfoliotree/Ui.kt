@@ -94,8 +94,9 @@ internal fun ComponentActivity.darkEdgeToEdge() {
 }
 
 /** Red under 40, yellow under 60, green from there: the same limits as the cheap / fair / dear label. */
-internal fun scoreColor(score: Double): Color =
-    if (score >= FundScore.CHEAP) Tone.green else if (score >= FundScore.DEAR) Tone.yellow else Tone.red
+internal fun scoreColor(score: Double): Color = Math.round(score).let {  // judged as shown, so a visible 60 is green
+    if (it >= FundScore.CHEAP) Tone.green else if (it >= FundScore.DEAR) Tone.yellow else Tone.red
+}
 
 /** A 0-100 score as a bar in one colour: long and green is good, short and red is bad. No score, no bar. */
 @Composable
