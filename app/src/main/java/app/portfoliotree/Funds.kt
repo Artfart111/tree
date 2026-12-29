@@ -1270,7 +1270,7 @@ private fun ExplainRow(label: String, value: String?, meaning: String, score: Do
 private fun NameRow(name: String, dca: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (dca) DcaRing()
+        if (dca) DcaZoneTag(Modifier.padding(start = 8.dp))
     }
 }
 
@@ -1459,7 +1459,6 @@ private fun FundList(
                                 Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
                                     Text("${i + 1}", color = Tone.onMain, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
-                                if (r.dca) DcaRing()
                                 Spacer(Modifier.weight(1f))
                                 ChartBtn(r.sym, r.sector)
                             }
@@ -1468,6 +1467,7 @@ private fun FundList(
                             Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
                             PowerBar(r.scoreFor(weekly), Modifier.padding(vertical = 4.dp))
                             ValueTag(r.valuation(), weak = weakBargain(r.valuation(), r.fund))
+                            if (r.dca) DcaZoneTag(Modifier.padding(top = 3.dp))
                             Text(r.sym + " · " + r.alt + "  ›", fontSize = 12.sp, color = F_MUTED)
                             Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 11.sp, color = F_MUTED)
                         }
@@ -1678,7 +1678,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                if (r.dca) DcaRing(true)
+                if (r.dca) DcaZoneTag(Modifier.padding(start = 8.dp))
             }
             Text(
                 when {

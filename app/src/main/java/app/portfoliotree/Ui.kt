@@ -8,10 +8,10 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -75,14 +76,13 @@ internal object Tone {
 
 internal val TAP_EDGE = Tone.edge
 
-/** Green ring after a name: it is in its DCA zone now (see DcaZone). */
+/** Green ring and the words after a name: it is in its DCA zone now (see DcaZone). */
 @Composable
-internal fun DcaRing(label: Boolean = false) {
+internal fun DcaZoneTag(modifier: Modifier = Modifier) = Row(modifier, verticalAlignment = Alignment.CenterVertically) {
     Box(
-        Modifier.padding(start = 8.dp).size(12.dp).border(2.dp, Tone.green, RoundedCornerShape(50))
-            .semantics { contentDescription = "อยู่ใน DCA Zone" }
+        Modifier.size(12.dp).border(2.dp, Tone.green, RoundedCornerShape(50))
     )
-    if (label) Text("DCA Zone", fontSize = 12.sp, color = Tone.green, modifier = Modifier.padding(start = 5.dp))
+    Text("DCA Zone", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Tone.green, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 5.dp))
 }
 
 @Composable

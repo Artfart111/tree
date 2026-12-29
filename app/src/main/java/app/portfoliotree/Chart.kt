@@ -285,7 +285,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         val inZone = remember(data) { data?.let { DcaZone.now(it.w, it.wEma) } ?: false }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(sym, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Tone.ink)
-            if (inZone) DcaRing(true)
+            if (inZone) DcaZoneTag(Modifier.padding(start = 8.dp))
         }
         Text(title, fontSize = 13.sp, color = Tone.muted)
         val d = data
