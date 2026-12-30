@@ -1,6 +1,12 @@
 package app.portfoliotree
 
 import android.content.Context
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
+import java.util.concurrent.atomic.AtomicInteger
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -1089,19 +1095,37 @@ object FundScanner {
     private fun secRefOf(rows: List<EtfRow>): Double? =
         FundScore.median(rows.filter { !it.other && !it.intl && it.parent.isEmpty() }.mapNotNull { it.pe })
 
+    private val storeLock = Any()
+
+    /** Runs [f] on up to four items at a time and keeps the order. */
+    suspend fun <A, B> inParallel(items: List<A>, f: suspend (A) -> B): List<B> = coroutineScope {
+        val gate = Semaphore(4)
+        items.map { async { gate.withPermit { f(it) } } }.awaitAll()
+    }
+
+    private suspend fun rowOrError(p: CustomPick, rows: List<EtfRow>): EtfRow =
+        try { customRow(p, rows) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
+        }
+
     /** Fetches every user-picked fund/stock and stores it with the rest of the scan (rows with parent CUSTOM). */
     suspend fun refreshCustom(c: Context, progress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val base = FundStore.load(c) ?: return@withContext
         val kept = base.rows.filter { it.parent != CUSTOM_PARENT }
-        val out = ArrayList<EtfRow>()
         val picks = CustomStore.load(c)
-        for ((i, p) in picks.withIndex()) {
-            progress("กำลังดึง ${p.sym} ที่เลือกเอง (${i + 1}/${picks.size})")
-            out.add(try { customRow(p, kept) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
-            })
+        val done = AtomicInteger()
+        val out = inParallel(picks) { p ->
+            val row = rowOrError(p, kept)
+            progress("กำลังดึงที่เลือกเอง (${done.incrementAndGet()}/${picks.size})")
+            row
         }
-        FundStore.save(c, FundScan(kept + out, base.at))
+        synchronized(storeLock) {
+            // picks may have been added or removed meanwhile
+            val now = FundStore.load(c) ?: return@withContext
+            val wanted = CustomStore.load(c).map { it.sym }.toSet()
+            val fresh = out.map { it.sym }.toSet()
+            FundStore.save(c, FundScan(now.rows.filter { it.parent != CUSTOM_PARENT || (it.sym in wanted && it.sym !in fresh) } + out.filter { it.sym in wanted }, now.at))
+        }
     }
 
     /** Adds one pick: stores it and fetches just that row. Returns an error message or null. */
@@ -1110,17 +1134,20 @@ object FundScanner {
         if (cur != "USD" && cur != "THB") return@withContext "${p.sym} ราคาเป็นสกุล ${cur.ifBlank { "ไม่ทราบ" }} เดโมรองรับแค่ USD และบาท"
         if (!CustomStore.add(c, p)) return@withContext if (CustomStore.load(c).size >= CUSTOM_MAX) "เลือกได้สูงสุด $CUSTOM_MAX ตัว" else "${p.sym} อยู่ในรายการแล้ว"
         val base = FundStore.load(c) ?: return@withContext null
-        val row = try { customRow(p, base.rows.filter { it.parent != CUSTOM_PARENT }) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            EtfRow(p.sym, if (p.isEtf) "ETF" else "หุ้น", p.name, null, null, null, null, null, null, null, null, null, emptyList(), "ดึงข้อมูลไม่สำเร็จ", parent = CUSTOM_PARENT)
+        val row = rowOrError(p, base.rows.filter { it.parent != CUSTOM_PARENT })
+        synchronized(storeLock) {
+            val now = FundStore.load(c) ?: base
+            FundStore.save(c, FundScan(now.rows.filter { it.sym != p.sym || it.parent != CUSTOM_PARENT } + row, now.at))
         }
-        FundStore.save(c, FundScan(base.rows.filter { it.sym != p.sym || it.parent != CUSTOM_PARENT } + row, base.at))
         null
     }
 
     fun removeCustom(c: Context, sym: String) {
-        CustomStore.remove(c, sym)
-        val base = FundStore.load(c) ?: return
-        FundStore.save(c, FundScan(base.rows.filterNot { it.sym == sym && it.parent == CUSTOM_PARENT }, base.at))
+        synchronized(storeLock) {
+            CustomStore.remove(c, sym)
+            val base = FundStore.load(c) ?: return
+            FundStore.save(c, FundScan(base.rows.filterNot { it.sym == sym && it.parent == CUSTOM_PARENT }, base.at))
+        }
     }
 
     private suspend fun scanBase(c: Context, progress: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
@@ -1757,11 +1784,16 @@ private fun ShotDialog(ctx: Context, shots: List<Uri>, have: Set<String>, onClos
     val scope = rememberCoroutineScope()
     LaunchedEffect(shots) {
         try {
-            val found = withContext(Dispatchers.IO) { ShotReader.read(ctx, shots) }.take(40)
+            val found = withContext(Dispatchers.IO) { ShotReader.read(ctx, shots) }.take(CUSTOM_MAX)
             var offline = false
-            for ((i, f) in found.withIndex()) {
-                message = "กำลังเช็กชื่อ ${i + 1}/${found.size}…"
+            var done = 0
+            val hits = FundScanner.inParallel(found) { f ->
                 val hit = try { withContext(Dispatchers.IO) { lookUp(f.sym) } } catch (e: CancellationException) { throw e } catch (e: Exception) { offline = true; null }
+                message = "กำลังเช็กชื่อ ${++done}/${found.size}…"
+                hit
+            }
+            for ((i, f) in found.withIndex()) {
+                val hit = hits[i]
                 // words outside the column of symbols that Yahoo does not know are not worth showing
                 if ((hit != null || f.sure) && picks.none { it.hit != null && it.hit.sym == hit?.sym }) picks = picks + ShotPick(f.sym, hit, f.sure && hit != null && hit.sym !in have)
             }
@@ -1779,11 +1811,13 @@ private fun ShotDialog(ctx: Context, shots: List<Uri>, have: Set<String>, onClos
                 busy = true
                 editing = null
                 scope.launch {
-                    val failed = ArrayList<String>()
-                    chosen.forEachIndexed { i, p ->
-                        message = "กำลังเพิ่ม ${p.hit!!.sym} (${i + 1}/${chosen.size})…"
-                        FundScanner.addCustom(ctx, CustomPick(p.hit.sym, p.hit.name, p.hit.isEtf))?.let { failed.add(it) }
-                    }
+                    var done = 0
+                    message = "กำลังเพิ่ม 0/${chosen.size}…"
+                    val failed = FundScanner.inParallel(chosen) { p ->
+                        val err = FundScanner.addCustom(ctx, CustomPick(p.hit!!.sym, p.hit.name, p.hit.isEtf))
+                        message = "กำลังเพิ่ม ${++done}/${chosen.size}…"
+                        err
+                    }.filterNotNull()
                     onAdded()
                     busy = false
                     if (failed.isEmpty()) onClose() else {
