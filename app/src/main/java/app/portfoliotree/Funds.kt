@@ -723,8 +723,9 @@ object FundScanner {
         var growth: Double? = null
         var debtLabel: String? = null
         var debt: String? = null
-        var yld: Double? = null
-        var quality: Pair<Double, String>? = null
+        var debt: String? = null
+        var forwardYld: Double? = null
+: Pair<Double, String>? = null
         try {
             val s = YF.summary(sym, "financialData,summaryDetail,assetProfile,incomeStatementHistory")
             val fd = s.optJSONObject("financialData")
@@ -732,7 +733,7 @@ object FundScanner {
             target = fd.raw("targetMeanPrice")?.takeIf { it > 0 }
             if (price == null) price = fd.raw("currentPrice")
             pe = sd.raw("trailingPE") ?: sd.raw("forwardPE")
-            yld = sd.raw("trailingAnnualDividendYield") ?: sd.raw("dividendYield") ?: 0.0
+            forwardYld = sd.raw("dividendYield") ?: 0.0
             roe = fd.raw("returnOnEquity")
             val sector = s.optJSONObject("assetProfile")?.optString("sector").orEmpty()
             onSector(sector)
@@ -761,8 +762,33 @@ object FundScanner {
             quality = FundScore.quality(list.map { it.raw("netIncome") ?: 0.0 }, list.map { it.raw("totalRevenue") }, margin, roe, debtScore)
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
+        val (yld, once) = paidYield(sym, price, forwardYld)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = zoneNow(sym), yld = yld)
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = zoneNow(sym), yld = yld, yldOnce = once)
+    }
+
+    /** Dividends paid over 12 months / price, and whether one large payment made up most of it (same rules as fund_scan.py).
+     *  Yahoo's own trailing yield is not used: for foreign companies it divides kroner or yen by a dollar price. */
+    private suspend fun paidYield(sym: String, price: Double?, forward: Double?): Pair<Double?, Boolean> {
+        if (price == null || price <= 0) return Pair(null, false)
+        val paid = try { YF.dividends(sym).also { delay(PAUSE) } } catch (e: CancellationException) { throw e } catch (e: Exception) { return Pair(forward, false) }
+        val now = System.currentTimeMillis() / 1000
+        val y = lastYear(paid, now).sum() / price
+        return if (y <= 0.0 && (forward ?: 0.0) > 0) Pair(forward, false) else Pair(y, oneOff(paid.filter { it.first > now - 730 * 86400L }, now))
+    }
+
+    internal fun lastYear(paid: List<Pair<Long, Double>>, now: Long): List<Double> {
+        val got = paid.filter { it.first > now - 380 * 86400L && it.first <= now }
+        return got.filter { got.last().first - it.first < 350 * 86400L }.map { it.second }
+    }
+
+    internal fun oneOff(paid: List<Pair<Long, Double>>, now: Long): Boolean {
+        val cur = lastYear(paid, now)
+        val before = lastYear(paid, now - 365 * 86400L)
+        if (cur.isEmpty() || before.isEmpty() || cur.sum() <= 2 * before.sum()) return false
+        val top = cur.sorted()
+        if (top.size > 1 && top.last() <= 2.5 * top[top.size - 2]) return false
+        return top.last() > 2.5 * (FundScore.median(paid.map { it.second } - top.last()) ?: return false)
     }
 
     private suspend fun zoneNow(sym: String): Boolean = try {
@@ -846,6 +872,8 @@ object FundScanner {
             s.other,
             weighted(holdings) { it.de }, weighted(holdings) { it.margin }, weighted(holdings) { it.growth }, fund
         ).copy(emaW = emaW, emaDistW = distW, dca = zoneNow(idx)).let { row ->
+            if (set50) row else { val (y, once) = paidYield(idx, price, yld); row.copy(yld = y, yldOnce = once) }
+        }.let { row ->
             if (s.parent != DIV_PARENT || s.kind == "ref") row else {
                 delay(PAUSE)
                 try {
@@ -1502,7 +1530,8 @@ private fun FundList(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    NameRow(r.sector, r.dca)
+                    NameRow(r.sector, false)
+                    if (r.dca) DcaZoneTag(Modifier.padding(vertical = 2.dp))
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                     Text(divText(r.dyld ?: r.yld, r.yldOnce), fontSize = 12.sp, color = F_INK)
