@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 import yfinance as yf
 
 import quality as qa
+import stage as stages
 import valuation as va
 
 SECTORS = [
@@ -204,17 +205,20 @@ def dca_zone(bars):
     return touched and abs(bars[-1][2] / e - 1) <= 0.05
 
 
-def in_dca_zone(sym):
-    """The whole weekly history, so the line is the one drawn in the app's chart."""
+def weekly_marks(sym):
+    """{"dca", "stage"} from the whole weekly history, so both match the app's chart."""
     for attempt in range(2):
         try:
             h = yf.Ticker(sym).history(period="max", interval="1wk", auto_adjust=False).dropna(subset=["High", "Low", "Close"])
+            if len(h) < stages.MIN_WEEKS and sym.startswith("^"):  # Yahoo gives an index one row for "max"
+                h = yf.Ticker(sym).history(start="1990-01-01", interval="1wk", auto_adjust=False).dropna(subset=["High", "Low", "Close"])
             if len(h):
-                return dca_zone([(float(a), float(b), float(c)) for a, b, c in zip(h["High"], h["Low"], h["Close"])])
+                bars = stages.fold_live(list(h.index), [(float(a), float(b), float(c)) for a, b, c in zip(h["High"], h["Low"], h["Close"])])
+                return {"dca": dca_zone(bars), "stage": stages.stage(bars)}
         except Exception as e:  # noqa: BLE001
             print(f"  weekly {sym}: {e}", file=sys.stderr)
         time.sleep(2 * (attempt + 1))
-    return False
+    return {"dca": False, "stage": 0}
 
 
 def closes(sym, period="2y", interval="1d"):
@@ -330,7 +334,7 @@ def fetch_stock(sym):
             "group": SECTOR_FUND.get(i.get("sector")) if i.get("country") == "United States" else None,
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
-            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, "dca": in_dca_zone(sym),
+            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, **weekly_marks(sym),
             "yld": paid_yield(_PAID[sym], price, time.time()) if sym in _PAID else None, "yldOnce": one_off(_PAID.get(sym, []), time.time())}
 
 
@@ -539,6 +543,9 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
         for k in ("ey", "eyraw", "ey5", "fey", "group"):
             h.pop(k, None)
     fund = weighted(holdings, "fund")
+    marks = weekly_marks(idx)
+    if sym == "SET50" and not marks["stage"]:
+        marks = weekly_marks(SET50_INDEX[1])  # the SET50 index itself has no long weekly history
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
         "upside": weighted(holdings, "upside"), "pe": whole[0] or pe_agg(holdings), "pb": whole[1], "pcf": whole[2], "val": val, "valParts": parts, "warn": warn, "roe": weighted(holdings, "roe"),
@@ -547,7 +554,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund,
         "growthMed": weighted(holdings, "growthMed"), "upShare": weighted(holdings, "upShare"), **dict(zip(("debtLabel", "debt"), fund_debt(holdings))), "peRef": None, "factors": [],
-        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w, "dca": in_dca_zone(idx),
+        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w, **marks,
         **({"chg1y": price / old[-1] - 1} if other and old else {}),
         **dict(zip(("dyld", "dgrow", "dyears"), div_stats(sym, price) if parent == DIV_PARENT and kind != "ref" else (None, None, None))),
     }
@@ -827,7 +834,7 @@ def main():
         k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
         src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
         if src and src.get("score") is not None and r.get("price") is not None:
-            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "dca", "factors", "val", "valParts", "warn", "err", "score"):
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "dca", "stage", "factors", "val", "valParts", "warn", "err", "score"):
                 r[f] = src.get(f)
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:

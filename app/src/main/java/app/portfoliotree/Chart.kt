@@ -102,8 +102,8 @@ object DcaZone {
 }
 
 object ChartLoader {
-    /** For names scanned on the phone; the cloud sends the answer for the rest. */
-    fun inDcaZone(sym: String): Boolean = candles(sym, "1wk").let { DcaZone.now(it, emaSeries(it)) }
+    /** DCA zone and stage for names scanned on the phone; the cloud sends them for the rest. */
+    fun weeklyMarks(sym: String): Pair<Boolean, Int> = candles(sym, "1wk").let { Pair(DcaZone.now(it, emaSeries(it)), Stages.of(it)?.now ?: 0) }
 
 
     private fun candles(sym: String, interval: String): List<Candle> {
@@ -211,8 +211,8 @@ private val C_TAG = Color(0xFFDCE6F7)
 private val PAD_R = 60.dp
 private val C_FIBO = Color(0xFFD7A6FF)
 private val FIBO = listOf(0.382, 0.5, 0.618)
-private val STAGE_NAMES = listOf("", "สร้างฐาน", "ขาขึ้น", "เริ่มอ่อนแรง", "ขาลง")
-private val STAGE_COLORS = listOf(Color.Transparent, Color(0xFF7C9BFF), Color(0xFF45C486), Color(0xFFE8B931), Color(0xFFEF6B66))
+internal val STAGE_NAMES = listOf("", "สร้างฐาน", "ขาขึ้น", "เริ่มอ่อนแรง", "ขาลง")
+internal val STAGE_COLORS = listOf(Color.Transparent, Color(0xFF7C9BFF), Color(0xFF45C486), Color(0xFFE8B931), Color(0xFFEF6B66))
 
 /** Stage of every candle on the chart (0 = none). A monthly candle takes the last week that started in it. */
 private fun stageOf(cs: List<Candle>, w: List<Candle>, weeks: IntArray, monthly: Boolean): IntArray {
@@ -287,7 +287,7 @@ private val PRESETS = listOf(listOf(252, 1260, Int.MAX_VALUE), listOf(52, 260, I
 private const val TF_BARS = 150f
 
 @Composable
-private fun ChartChip(label: String, on: Boolean, click: () -> Unit) {
+internal fun ChartChip(label: String, on: Boolean, click: () -> Unit) {
     Text(
         label, fontSize = 13.sp, color = if (on) Tone.onMain else Tone.ink,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) Tone.main else Tone.card)
