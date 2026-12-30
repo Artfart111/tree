@@ -49,7 +49,11 @@ def wait_done():
 sh('shell','settings','put','global','hide_error_dialogs','1')
 w=[z for s,z in nodes() if s=='Wait']
 if w: sh('shell','input','tap',str((w[0][0]+w[0][2])//2),str((w[0][1]+w[0][3])//2)); time.sleep(3)
-sh('shell','content','call','--uri','content://media','--method','scan_file','--arg','/sdcard/Pictures/shot.png'); time.sleep(3)
+for _ in range(12):
+    sh('shell','content','call','--uri','content://media','--method','scan_volume','--arg','external_primary'); time.sleep(4)
+    q=sh('shell','content','query','--uri','content://media/external/images/media','--projection','_data'); print('ZZ media',q)
+    if 'shot.png' in str(q): break
+    sh('push','scripts/tmp_shot.png','/sdcard/Pictures/shot.png')
 tap('+ จากภาพ',0,False,6); shot('02_picker')
 def alln():
     sh('shell','uiautomator','dump','/sdcard/u.xml'); x=sh('exec-out','cat','/sdcard/u.xml')
