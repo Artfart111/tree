@@ -154,4 +154,10 @@ ktb = pay(("25-04-16", 1.545), ("25-11-11", .43), ("26-04-10", 2.24), ("26-09-22
 raised = pay(("25-03-12", .01), ("25-06-11", .01), ("25-09-11", .01), ("25-12-04", .01), ("26-03-11", .01), ("26-06-10", .25), ("26-09-10", .25), ("26-12-04", .25))
 assert not fs.one_off(raised, n30)
 assert not fs.one_off(ktb, n30) and not fs.one_off(q4, 1001 * D) and not fs.one_off([], n30)
+# Stages: rising, falling, and too short
+import stage as stg
+wk = lambda f, n=400: [(f(i) * 1.02, f(i) * 0.98, f(i)) for i in range(n)]
+assert stg.stage(wk(lambda i: 100 * 1.004 ** i)) == 2 and stg.stage(wk(lambda i: 100 * 0.996 ** i)) == 4
+assert stg.stage(wk(lambda i: 100.0, 150)) == 0
+assert stg.stage(wk(lambda i: 100 * 1.006 ** min(i, 600 - i), 460)) == 4      # up 300 weeks, then down
 print("all valuation tests passed")

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -178,7 +179,9 @@ data class StockRow(
     /** Dividends paid over the latest 12 months / price; 0 = pays none. */
     val yld: Double? = null,
     /** One unusually large payment made up most of it. */
-    val yldOnce: Boolean = false
+    val yldOnce: Boolean = false,
+    /** 1 base, 2 rising, 3 topping, 4 falling, 0 unknown (see Stages in Stage.kt). */
+    val stage: Int = 0
 )
 
 data class EtfRow(
@@ -192,7 +195,7 @@ data class EtfRow(
     val factors: List<Factor> = emptyList(),
     val intl: Boolean = false,
     val parent: String = "",
-    val emaW: Double? = null, val emaDistW: Double? = null, val dca: Boolean = false, val yldOnce: Boolean = false,
+    val emaW: Double? = null, val emaDistW: Double? = null, val dca: Boolean = false, val yldOnce: Boolean = false, val stage: Int = 0,
     /** Dividend group only: real 12-month yield, 5-year dividend growth, years paid out of the last 5. */
     val dyld: Double? = null, val dgrow: Double? = null, val dyears: Double? = null,
     /** Cheap (100) … dear (0) against the fund's own past, and the measures behind it (scripts/valuation.py). */
@@ -213,6 +216,62 @@ private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
 private fun JSONObject.sN(k: String): String? = if (!has(k) || isNull(k)) null else optString(k)
 
+/** What the list shows. Nothing chosen in a group means all of it; the groups must all match. */
+data class ListFilter(
+    val markets: Set<String> = emptySet(), val stages: Set<Int> = emptySet(), val dca: Boolean = false,
+    val low: Int = 0, val high: Int = 100
+) {
+    val on: Boolean get() = this != ListFilter()
+    fun fits(score: Double?, stage: Int, inZone: Boolean): Boolean =
+        (stages.isEmpty() || stage in stages) && (!dca || inZone) &&
+            ((low == 0 && high == 100) || (score != null && Math.round(score).toInt() in low..high))
+    fun market(m: String) = markets.isEmpty() || m in markets
+    fun text(): String = listOfNotNull(
+        MARKETS.filter { it in markets }.joinToString("+").ifEmpty { null },
+        if (stages.isEmpty()) null else "Stage " + stages.sorted().joinToString("+"),
+        if (dca) "DCA Zone" else null,
+        if (low == 0 && high == 100) null else "คะแนน $low–$high"
+    ).joinToString(" · ")
+}
+
+internal const val TH = "ไทย"
+internal const val US = "US"
+internal const val ELSE = "อื่นๆ"
+internal val MARKETS = listOf(TH, US, ELSE)
+
+/** One heading in the filtered list with the funds and stocks under it. */
+private class Hits(val key: String, val title: String, val funds: List<EtfRow>, val stocks: List<StockRow>) {
+    val size get() = funds.size + stocks.size
+}
+
+private fun marketOf(r: EtfRow): String = when {
+    r.sym == "SET50" || r.sym.endsWith(".BK") -> TH
+    r.other || r.intl || r.sym == "VYMI" || r.sym == "IAUI" || r.sym.contains('.') -> ELSE
+    else -> US
+}
+
+/** Filtered list by group. Foreign stocks are left out: only the country shows, when its own ETF fits. */
+private fun hitsOf(rows: List<EtfRow>, f: ListFilter, weekly: Boolean): List<Hits> {
+    val best = { x: Double? -> x ?: -1.0 }
+    fun fits(r: EtfRow) = f.market(marketOf(r)) && f.fits(r.scoreFor(weekly), r.stage, r.dca)
+    val out = ArrayList<Hits>()
+    val main = rows.filter { it.parent != CUSTOM_PARENT }
+    out.add(Hits("own", "ที่เลือกเอง", rows.filter { it.parent == CUSTOM_PARENT && fits(it) }.sortedByDescending { best(it.scoreFor(weekly)) }, emptyList()))
+    val seen = HashSet<String>()
+    // groups with their own stocks: US sectors, then SET50, then the US dividend funds (hidden ones only lend their stocks)
+    val groups = main.filter { marketOf(it) != ELSE && it.parent.isEmpty() }.sortedByDescending { best(it.scoreFor(weekly)) } +
+        main.filter { it.sym == "SET50" && it.parent.isNotEmpty() } + main.filter { marketOf(it) == US && it.parent == DIV_PARENT }
+    for (g in groups) {
+        val stocks = if (!f.market(marketOf(g))) emptyList() else
+            g.holdings.filter { f.fits(it.scoreFor(weekly), it.stage, it.dca) && seen.add(it.sym) }.sortedByDescending { best(it.scoreFor(weekly)) }
+        out.add(Hits(g.sym, g.sector + " · " + g.sym, if (g.sym !in DIV_HIDDEN && fits(g)) listOf(g) else emptyList(), stocks))
+    }
+    val rest = main.filter { marketOf(it) == ELSE && it.sym !in DIV_HIDDEN && fits(it) }.sortedByDescending { best(it.scoreFor(weekly)) }
+    out.add(Hits("world", "ประเทศและภูมิภาค", rest.filter { it.intl || it.sym == "VYMI" }, emptyList()))
+    out.add(Hits("macro", "บิตคอยน์ ทองคำ พันธบัตร", rest.filter { !it.intl && it.sym != "VYMI" }, emptyList()))
+    return out.filter { it.size > 0 }
+}
+
 object FundStore {
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("funds", Context.MODE_PRIVATE)
 
@@ -223,7 +282,19 @@ object FundStore {
     fun weekly(c: Context): Boolean = prefs(c).getBoolean("weekly", true)
     fun setWeekly(c: Context, v: Boolean) { prefs(c).edit().putBoolean("weekly", v).apply() }
 
-    /** Scanner sections the user folded away (keys like "dca", "rank", "other", "div", "custom"). */
+    fun filter(c: Context): ListFilter = prefs(c).let { p ->
+        ListFilter(
+            p.getStringSet("fMarkets", emptySet())?.toSet() ?: emptySet(),
+            p.getStringSet("fStages", emptySet())?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet(),
+            p.getBoolean("fDca", false), p.getInt("fLow", 0), p.getInt("fHigh", 100)
+        )
+    }
+    fun setFilter(c: Context, f: ListFilter) {
+        prefs(c).edit().putStringSet("fMarkets", f.markets).putStringSet("fStages", f.stages.map { it.toString() }.toSet())
+            .putBoolean("fDca", f.dca).putInt("fLow", f.low).putInt("fHigh", f.high).apply()
+    }
+
+    /** Scanner sections the user folded away (keys like "filter", "rank", "other", "div", "custom"). */
     fun folds(c: Context): Set<String> = prefs(c).getStringSet("folds", emptySet())?.toSet() ?: emptySet()
     fun setFolds(c: Context, v: Set<String>) { prefs(c).edit().putStringSet("folds", v).apply() }
 
@@ -267,7 +338,7 @@ object FundStore {
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
                         h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val"),
                         h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false),
-                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false), h.dN("yld"), h.optBoolean("yldOnce", false)
+                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false), h.dN("yld"), h.optBoolean("yldOnce", false), h.optInt("stage", 0)
                     )
                 }
                 EtfRow(
@@ -279,7 +350,7 @@ object FundStore {
                     factorsOf(r.optJSONArray("factors")),
                     r.optBoolean("intl", false),
                     r.optString("parent", ""),
-                    r.dN("emaW"), r.dN("emaDistW"), r.optBoolean("dca", false), r.optBoolean("yldOnce", false), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
+                    r.dN("emaW"), r.dN("emaDistW"), r.optBoolean("dca", false), r.optBoolean("yldOnce", false), r.optInt("stage", 0), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
                     r.dN("val"), factorsOf(r.optJSONArray("valParts")), r.sN("warn"),
                     r.dN("growthMed"), r.dN("upShare"), r.sN("debtLabel"), r.sN("debt"), r.sN("quality")
                 )
@@ -305,7 +376,7 @@ object FundStore {
             o.putN("growthMed", r.growthMed); o.putN("upShare", r.upShare); o.putN("debtLabel", r.debtLabel); o.putN("debt", r.debt); o.putN("quality", r.quality)
             o.put("intl", r.intl)
             o.put("parent", r.parent)
-            o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW); o.put("dca", r.dca); o.put("yldOnce", r.yldOnce)
+            o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW); o.put("dca", r.dca); o.put("yldOnce", r.yldOnce); o.put("stage", r.stage)
             o.putN("dyld", r.dyld); o.putN("dgrow", r.dgrow); o.putN("dyears", r.dyears)
             val ha = JSONArray()
             r.holdings.forEach { h ->
@@ -314,7 +385,7 @@ object FundStore {
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
                 j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
-                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("yld", h.yld); j.put("yldOnce", h.yldOnce); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
+                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("yld", h.yld); j.put("yldOnce", h.yldOnce); j.put("stage", h.stage); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -762,8 +833,9 @@ object FundScanner {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
         val (yld, once) = paidYield(sym, price, forwardYld)
+        val marks = marksNow(sym)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = zoneNow(sym), yld = yld, yldOnce = once)
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = marks.first, yld = yld, yldOnce = once, stage = marks.second)
     }
 
     /** Dividends paid over 12 months / price, and whether one large payment made up most of it (same rules as fund_scan.py).
@@ -790,9 +862,9 @@ object FundScanner {
         return top.last() > 2.5 * (FundScore.median(paid.map { it.second } - top.last()) ?: return false)
     }
 
-    private suspend fun zoneNow(sym: String): Boolean = try {
-        ChartLoader.inDcaZone(sym).also { delay(PAUSE) }
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+    private suspend fun marksNow(sym: String): Pair<Boolean, Int> = try {
+        ChartLoader.weeklyMarks(sym).also { delay(PAUSE) }
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Pair(false, 0) }
 
     private fun weighted(hs: List<StockRow>, f: (StockRow) -> Double?): Double? {
         var sw = 0.0
@@ -870,7 +942,10 @@ object FundScanner {
             null, sorted, null,
             s.other,
             weighted(holdings) { it.de }, weighted(holdings) { it.margin }, weighted(holdings) { it.growth }, fund
-        ).copy(emaW = emaW, emaDistW = distW, dca = zoneNow(idx)).let { row ->
+        ).copy(emaW = emaW, emaDistW = distW, dca = false).let { row ->
+            val marks = marksNow(idx)
+            row.copy(dca = marks.first, stage = marks.second)
+        }.let { row ->
             if (set50) row else { val (y, once) = paidYield(idx, price, yld); row.copy(yld = y, yldOnce = once) }
         }.let { row ->
             if (s.parent != DIV_PARENT || s.kind == "ref") row else {
@@ -906,7 +981,7 @@ object FundScanner {
             val src = if (kind.startsWith("proxy:")) by[kind.removePrefix("proxy:")] else null
             if (src == null || src.valScore == null || row.price == null) row else row.copy(
                 pe = src.pe, peRef = src.peRef, fund = src.fund, roe = src.roe, de = src.de, margin = src.margin, growth = src.growth,
-                ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW, dca = src.dca,
+                ema = src.ema, emaDist = src.emaDist, emaW = src.emaW, emaDistW = src.emaDistW, dca = src.dca, stage = src.stage,
                 factors = src.factors, score = src.score, valScore = src.valScore, valParts = src.valParts, warn = src.warn,
                 growthMed = src.growthMed, upShare = src.upShare, debtLabel = src.debtLabel, debt = src.debt, err = src.err
             )
@@ -966,7 +1041,7 @@ object FundScanner {
                     p.sym, "หุ้น", p.name, h.price, null, h.emaDist, h.upside, h.pe, h.roe, h.yld, null, null, emptyList(),
                     if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else if (h.valScore == null) NO_VALUATION else null,
                     de = h.de, margin = h.margin, growth = h.growth, fund = h.fund, peRef = if (h.valScore == null) null else h.peerPe,
-                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, dca = h.dca, yldOnce = h.yldOnce, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
+                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, dca = h.dca, stage = h.stage, yldOnce = h.yldOnce, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
                 )
             }
         }
@@ -995,7 +1070,7 @@ object FundScanner {
             EtfRow(
                 p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, st.yld, null, null,
                 emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else if (st.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else null,
-                de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW, dca = st.dca,
+                de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW, dca = st.dca, stage = st.stage, yldOnce = st.yldOnce,
                 quality = st.quality, debtLabel = st.debtLabel, debt = st.debt
             )
         }
@@ -1298,12 +1373,22 @@ private fun ExplainRow(label: String, value: String?, meaning: String, score: Do
     }
 }
 
-/** A name in a list, followed by the green ring when it is in its DCA zone. */
+/** A name in a list; its stage and DCA zone go on the line below. */
 @Composable
-private fun NameRow(name: String, dca: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (dca) DcaZoneTag(Modifier.padding(start = 8.dp))
+private fun NameRow(name: String, stage: Int, dca: Boolean) {
+    Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Marks(stage, dca, Modifier.padding(vertical = 3.dp))
+}
+
+@Composable
+private fun Marks(stage: Int, dca: Boolean, modifier: Modifier = Modifier) {
+    if (stage !in 1..4 && !dca) return
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (stage in 1..4) Text(
+            "Stage $stage", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = STAGE_COLORS[stage], maxLines = 1, softWrap = false,
+            modifier = Modifier.border(1.dp, STAGE_COLORS[stage], RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 1.dp)
+        )
+        if (dca) DcaZoneTag()
     }
 }
 
@@ -1317,7 +1402,7 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
             Column(Modifier.weight(1f)) {
-                NameRow(h.sym + (if (open) "  ▴" else "  ▾"), h.dca)
+                NameRow(h.sym + (if (open) "  ▴" else "  ▾"), h.stage, h.dca)
                 Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (weakBargain(h.valuation(), h.fund)) Text("⚠ ถูกแต่" + qualityWord(h.fund), fontSize = 12.sp, color = F_ORANGE)
                 else Text(qualityWord(h.fund), fontSize = 12.sp, color = F_INK)
@@ -1420,7 +1505,7 @@ private fun FundRow(r: EtfRow, rank: Int, weekly: Boolean, onOpen: () -> Unit) {
     ) {
         Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
         Column(Modifier.weight(1f)) {
-            NameRow(r.sector, r.dca)
+            NameRow(r.sector, r.stage, r.dca)
             Text(r.sym + " · " + (if (macro) fUsd(r.price) else r.alt), fontSize = 12.sp, color = F_MUTED)
             if (!r.other && (!macro || r.fund != null)) Text(qualityWord(r.fund) + (if (macro) "" else " · P/E " + fNum(r.shownPe())), fontSize = 12.sp, color = F_INK)
             Text(if (r.sym == BITCOIN) "ไม่มีปันผล" else divText(r.dyld ?: r.yld, r.yldOnce), fontSize = 12.sp, color = F_INK)
@@ -1430,6 +1515,46 @@ private fun FundRow(r: EtfRow, rank: Int, weekly: Boolean, onOpen: () -> Unit) {
         ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
         ChartBtn(r.sym, r.sector)
         Chevron()
+    }
+}
+
+/** Market, stage, DCA zone and score; folds into one line that says what is chosen. */
+@Composable
+private fun FilterPanel(f: ListFilter, found: Int, open: Boolean, onToggle: () -> Unit, onChange: (ListFilter) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 14.dp).clip(RoundedCornerShape(12.dp)).background(F_GRAY_BG)
+            .border(1.dp, if (f.on) Tone.main else TAP_EDGE, RoundedCornerShape(12.dp))
+    ) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (f.on) "ตัวกรอง · เจอ $found ตัว" else "ตัวกรอง", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                if (f.on) Text(f.text(), fontSize = 12.sp, color = F_MUTED)
+            }
+            Text(if (open) "▴" else "▾", fontSize = 16.sp, color = F_INK)
+        }
+        if (open) Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterLine("ตลาด") { MARKETS.forEach { m -> ChartChip(m, m in f.markets) { onChange(f.copy(markets = if (m in f.markets) f.markets - m else f.markets + m)) } } }
+            FilterLine("Stage") { (1..4).forEach { n -> ChartChip("$n", n in f.stages) { onChange(f.copy(stages = if (n in f.stages) f.stages - n else f.stages + n)) } } }
+            FilterLine("จังหวะ") { ChartChip("DCA Zone", f.dca) { onChange(f.copy(dca = !f.dca)) } }
+            var range by remember(f.low, f.high) { mutableStateOf(f.low.toFloat()..f.high.toFloat()) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("คะแนน", fontSize = 13.sp, color = F_MUTED, modifier = Modifier.width(56.dp))
+                Text("${Math.round(range.start)} – ${Math.round(range.endInclusive)}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+            }
+            RangeSlider(
+                value = range, onValueChange = { range = it }, valueRange = 0f..100f, steps = 19,
+                onValueChangeFinished = { onChange(f.copy(low = Math.round(range.start), high = Math.round(range.endInclusive))) }
+            )
+            if (f.on) AppButton({ onChange(ListFilter()) }) { Text("ล้างตัวกรอง") }
+        }
+    }
+}
+
+@Composable
+private fun FilterLine(label: String, chips: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, fontSize = 13.sp, color = F_MUTED, modifier = Modifier.width(48.dp))
+        chips()
     }
 }
 
@@ -1460,16 +1585,10 @@ private fun FundList(
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val divRows = scan?.rows?.filter { it.parent == DIV_PARENT && it.sym !in DIV_HIDDEN }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val others = scan?.rows?.filter { it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
-    // Everything in its DCA zone now, each name once: funds first, then stocks, best score first.
-    val zoneFunds = remember(scan, weekly) {
-        scan?.rows.orEmpty().filter { it.dca && it.sym !in DIV_HIDDEN }.sortedBy { it.parent == CUSTOM_PARENT }.distinctBy { it.sym }
-            .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
-    }
-    val zoneStocks = remember(scan, weekly) {
-        val shown = zoneFunds.map { it.sym }.toSet()
-        scan?.rows.orEmpty().sortedBy { it.parent == CUSTOM_PARENT }.flatMap { it.holdings }.filter { it.dca && it.sym !in shown }.distinctBy { it.sym }
-            .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
-    }
+    var filter by remember { mutableStateOf(FundStore.filter(ctx)) }
+    fun setFilter(f: ListFilter) { filter = f; FundStore.setFilter(ctx, f) }
+    val hits = remember(scan, weekly, filter) { if (filter.on) hitsOf(scan?.rows.orEmpty(), filter, weekly) else emptyList() }
+    val found = remember(hits) { (hits.flatMap { h -> h.funds.map { it.sym } + h.stocks.map { it.sym } }).toSet().size }
     var openStock by remember { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
@@ -1517,20 +1636,31 @@ private fun FundList(
                 Text("ปกติไม่กี่วินาที ถ้านานกว่านั้นแอปกำลังดึงเอง ราว 5–8 นาที", fontSize = 12.sp, color = F_MUTED)
             }
         }
-        item {
+        if (scan != null) item { FilterPanel(filter, found, "filter" in folded, { toggle("filter") }, ::setFilter) }
+        if (filter.on) {
+            if (hits.isEmpty()) item { Text("ไม่มีตัวที่ผ่านทุกเงื่อนไข ลองลดเงื่อนไขลง", fontSize = 13.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 14.dp)) }
+            for (g in hits) {
+                item(key = "h_" + g.key) { SectionHead(g.title + " (${g.size})", "") }
+                items(g.funds, key = { "f_" + g.key + it.sym }) { r -> FundRow(r, g.funds.indexOf(r) + 1, weekly) { onOpen(r.sym) } }
+                items(g.stocks, key = { "s_" + g.key + it.sym }) { h ->
+                    val k = g.key + h.sym
+                    StockCard(h, g.funds.size + g.stocks.indexOf(h) + 1, weekly, null, openStock == k) { openStock = if (openStock == k) null else k }
+                }
+            }
+        }
+        if (!filter.on) item {
             FoldHead("หุ้นและ ETF ที่เลือกเอง", customRows.size, isOpen("custom")) { toggle("custom") }
             AppButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
             if (customRows.isEmpty() && isOpen("custom")) Text("ยังไม่มีรายการ", fontSize = 12.sp, color = F_MUTED)
         }
-        items(if (isOpen("custom")) customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } else emptyList(), key = { "c_" + it.sym }) { r ->
+        items(if (isOpen("custom") && !filter.on) customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } else emptyList(), key = { "c_" + it.sym }) { r ->
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
                     .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    NameRow(r.sector, false)
-                    if (r.dca) DcaZoneTag(Modifier.padding(vertical = 2.dp))
+                    NameRow(r.sector, r.stage, r.dca)
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
                     Text(divText(r.dyld ?: r.yld, r.yldOnce), fontSize = 12.sp, color = F_INK)
@@ -1542,7 +1672,7 @@ private fun FundList(
                 AppButton(onClick = { removing = r }, danger = true, compact = true) { Text("✕") }
             }
         }
-        if (rows.isNotEmpty()) {
+        if (rows.isNotEmpty() && !filter.on) {
             item {
                 FoldHead("อันดับทุกอุตสาหกรรม", rows.size, isOpen("rank")) { toggle("rank") }
             }
@@ -1550,28 +1680,16 @@ private fun FundList(
                 FundRow(r, rows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
             }
         }
-        if (others.isNotEmpty()) {
+        if (others.isNotEmpty() && !filter.on) {
             item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", others.size, isOpen("other")) { toggle("other") } }
             items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
                 FundRow(r, others.indexOf(r) + 1, weekly) { onOpen(r.sym) }
             }
         }
-        if (divRows.isNotEmpty()) {
+        if (divRows.isNotEmpty() && !filter.on) {
             item { FoldHead("ปันผล & Income", divRows.size, isOpen("div")) { toggle("div") } }
             items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
                 FundRow(r, divRows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
-            }
-        }
-        if (rows.isNotEmpty()) {
-            item {
-                FoldHead("อยู่ใน DCA Zone ตอนนี้", zoneFunds.size + zoneStocks.size, isOpen("dca")) { toggle("dca") }
-                if (isOpen("dca") && zoneFunds.isEmpty()) Text("ยังไม่มี ETF ในโซน" + (if (zoneStocks.isEmpty()) " และยังไม่มีหุ้น" else ""), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 6.dp))
-            }
-            if (isOpen("dca")) {
-                items(zoneFunds, key = { "z_" + it.sym }) { r -> FundRow(r, zoneFunds.indexOf(r) + 1, weekly) { onOpen(r.sym) } }
-                items(zoneStocks, key = { "zs_" + it.sym }) { h ->
-                    StockCard(h, zoneFunds.size + zoneStocks.indexOf(h) + 1, weekly, null, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
-                }
             }
         }
         item {
@@ -1586,6 +1704,8 @@ private val SCORE_HELP = listOf(
     "หลอดสี" to "ยาวและเขียว = ดี (60 ขึ้นไป) · เหลือง = กลาง · สั้นและแดง = แย่ (ต่ำกว่า 40)\nตัวที่ไม่มีหลอด = ไม่ใช้คิดคะแนน\nอัตราปันผล: เต็มหลอดที่ 15%",
     "ป้าย" to "ดูจากความถูกแพงอย่างเดียว เทียบอดีตของตัวเอง\nถูก = 60 ขึ้นไป · แพง = ต่ำกว่า 40\nถูก ⚠ = ราคาถูกแต่พื้นฐานอ่อน",
     "วงเขียว ○ = DCA Zone" to "แท่งสัปดาห์นี้หรือสัปดาห์ก่อนแตะเส้น EMA200 สัปดาห์ และราคายังห่างเส้นไม่เกิน 5%\nบอกจังหวะทยอยซื้อเท่านั้น ไม่ใช้คิดคะแนน แตะแล้วลงต่อก็มี",
+    "ป้าย Stage" to "1 สร้างฐาน · 2 ขาขึ้น · 3 เริ่มอ่อนแรง · 4 ขาลง\nไม่ใช้คิดคะแนน และ Stage 4 ไม่ใช่สัญญาณขาย",
+    "ตัวกรอง" to "ต้องผ่านทุกเงื่อนไขที่เลือก คะแนน = คะแนนรวม\nหุ้นต่างประเทศแสดงแค่ประเทศ เมื่อ ETF ของประเทศนั้นผ่าน",
     "ปันผล" to "ที่จ่ายจริง 12 เดือนล่าสุด ÷ ราคาวันนี้\nมีจ่ายพิเศษ = ปีนี้มีก้อนใหญ่ครั้งเดียว ปีหน้าอาจไม่ได้เท่านี้\nSET50 = เฉลี่ยจากหุ้น 15 ตัว",
     "กองทั่วไป" to "P/E ปีนี้ 40 · กำไรเฉลี่ย 5 ปี 40 · P/E ล่วงหน้า 20",
     "พลังงาน วัสดุ" to "P/E 40 · กำไรเฉลี่ย 5 ปี 60",
@@ -1689,7 +1809,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(r.sym, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                if (r.dca) DcaZoneTag(Modifier.padding(start = 8.dp))
+                Marks(r.stage, r.dca, Modifier.padding(start = 10.dp))
             }
             Text(
                 when {
