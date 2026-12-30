@@ -14,15 +14,8 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - run: pip install -q yfinance openpyxl && (nohup python scripts/fund_scan.py > scan.log 2>&1 &)
-      - run: |
-          sed -i 's#https://raw.githubusercontent.com/Artfart111/tree/fund-data/funds.json#http://10.0.2.2:8000/funds.json#' app/src/main/java/app/portfoliotree/Funds.kt
-          sed -i 's#<application#<application android:usesCleartextTraffic="true"#' app/src/main/AndroidManifest.xml
       - run: |
           gradle assembleDebug --no-daemon
-          for i in $(seq 90); do pgrep -f fund_scan.py >/dev/null || break; sleep 10; done; tail -3 scan.log
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
