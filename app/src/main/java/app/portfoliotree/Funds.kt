@@ -1,13 +1,19 @@
 package app.portfoliotree
 
 import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
@@ -1583,6 +1590,9 @@ private fun FundList(
             onCustomChanged()
         }
     }
+    var shots by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val pickShots = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { shots = it }
+    if (shots.isNotEmpty()) ShotDialog(ctx, shots, customRows.map { it.sym }.toSet(), onClose = { shots = emptyList() }, onAdded = onCustomChanged)
     if (showAdd) AddCustomDialog(ctx, onClose = { showAdd = false }, onAdded = onCustomChanged)
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val divRows = scan?.rows?.filter { it.parent == DIV_PARENT && it.sym !in DIV_HIDDEN }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
@@ -1652,7 +1662,10 @@ private fun FundList(
         }
         if (!filter.on) item {
             FoldHead("หุ้นและ ETF ที่เลือกเอง", customRows.size, isOpen("custom")) { toggle("custom") }
-            AppButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
+                AppButton(onClick = { pickShots.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("+ จากภาพ") }
+            }
             if (customRows.isEmpty() && isOpen("custom")) Text("ยังไม่มีรายการ", fontSize = 12.sp, color = F_MUTED)
         }
         items(if (isOpen("custom") && !filter.on) customRows.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } else emptyList(), key = { "c_" + it.sym }) { r ->
@@ -1718,10 +1731,104 @@ private val SCORE_HELP = listOf(
     "พื้นฐาน" to "กำไรสม่ำเสมอ 35 · โตต่อเนื่อง 25 · อัตรากำไร 20 · ROE 10 · หนี้ 10",
     "สวิตช์ EMA200" to "เปิด = รายสัปดาห์ เหมาะกับถือยาว · ปิด = รายวัน\nตัวที่ข้อมูลรายสัปดาห์ไม่พอใช้รายวันแทน",
     "GPIQ และ IAUI" to "ใช้ความถูกแพงของ QQQ และทองคำ",
+    "+ จากภาพ" to "แคปหน้าพอร์ตแล้วเลือกรูป แอปอ่านเฉพาะชื่อหุ้น ไม่เก็บยอดเงิน\nอ่านในเครื่อง ไม่ส่งรูปออกไปไหน",
     "ตัวที่เลือกเอง" to "ถ้าอยู่ในหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เป็นค่าประมาณ",
     "ข้อควรรู้" to "คะแนนบอกว่าถูกหรือแพงเทียบอดีต ไม่ได้ทำนายว่าราคาจะขึ้น โดยเฉพาะหุ้นรายตัว",
     "ข้อมูล" to "Yahoo Finance · กระทรวงการคลังสหรัฐฯ · BLS · Coin Metrics อัปเดตทุก 12 ชั่วโมง อาจล่าช้าหรือไม่ครบ"
 )
+
+/** One symbol read from a screenshot; [hit] is what Yahoo knows by that name. */
+private data class ShotPick(val read: String, val hit: YF.SearchHit?, val on: Boolean)
+
+/** The symbol itself on Yahoo, US first, then the Thai exchange. */
+private fun lookUp(sym: String): YF.SearchHit? {
+    val hits = YF.search(sym)
+    return hits.firstOrNull { it.sym == sym } ?: hits.firstOrNull { it.sym == "$sym.BK" } ?: YF.search("$sym.BK").firstOrNull { it.sym == "$sym.BK" }
+}
+
+/** Shows what was read from the screenshots, to check before adding. */
+@Composable
+private fun ShotDialog(ctx: Context, shots: List<Uri>, have: Set<String>, onClose: () -> Unit, onAdded: () -> Unit) {
+    var picks by remember { mutableStateOf<List<ShotPick>>(emptyList()) }
+    var message by remember { mutableStateOf<String?>("กำลังอ่านภาพ…") }
+    var busy by remember { mutableStateOf(true) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var typed by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(shots) {
+        try {
+            val found = withContext(Dispatchers.IO) { ShotReader.read(ctx, shots) }.take(40)
+            var offline = false
+            for ((i, f) in found.withIndex()) {
+                message = "กำลังเช็กชื่อ ${i + 1}/${found.size}…"
+                val hit = try { withContext(Dispatchers.IO) { lookUp(f.sym) } } catch (e: CancellationException) { throw e } catch (e: Exception) { offline = true; null }
+                // words outside the column of symbols that Yahoo does not know are not worth showing
+                if ((hit != null || f.sure) && picks.none { it.hit != null && it.hit.sym == hit?.sym }) picks = picks + ShotPick(f.sym, hit, f.sure && hit != null && hit.sym !in have)
+            }
+            message = if (picks.isEmpty()) "ไม่พบชื่อหุ้นในภาพ ลองแคปหน้าที่เห็นชื่อย่อ เช่น VOO" else if (offline) "บางตัวเช็กชื่อไม่ได้ ลองใหม่ภายหลัง" else null
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { message = "อ่านภาพไม่สำเร็จ ลองใหม่อีกครั้ง" }
+        busy = false
+    }
+    val chosen = picks.filter { it.on && it.hit != null }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        title = { Text("หุ้นที่อ่านได้") },
+        dismissButton = { AppButton(onClose, enabled = !busy) { Text("ปิด") } },
+        confirmButton = {
+            AppButton({
+                busy = true
+                editing = null
+                scope.launch {
+                    val failed = ArrayList<String>()
+                    chosen.forEachIndexed { i, p ->
+                        message = "กำลังเพิ่ม ${p.hit!!.sym} (${i + 1}/${chosen.size})…"
+                        FundScanner.addCustom(ctx, CustomPick(p.hit.sym, p.hit.name, p.hit.isEtf))?.let { failed.add(it) }
+                    }
+                    onAdded()
+                    busy = false
+                    if (failed.isEmpty()) onClose() else {
+                        message = failed.distinct().joinToString("\n")
+                        picks = picks.map { it.copy(on = false) }
+                    }
+                }
+            }, enabled = !busy && chosen.isNotEmpty()) { Text("เพิ่ม ${chosen.size} ตัว") }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                message?.let { Text(it, fontSize = 13.sp, color = F_MUTED) }
+                for (p in picks) {
+                    val old = p.hit != null && p.hit.sym in have
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(p.on, { v -> picks = picks.map { if (it.read == p.read) it.copy(on = v) else it } }, enabled = !busy && p.hit != null && !old)
+                        Column(Modifier.weight(1f)) {
+                            Text(p.hit?.sym ?: p.read, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = F_INK)
+                            Text(
+                                if (old) "มีในรายการแล้ว" else p.hit?.let { (if (it.isEtf) "ETF · " else "หุ้น · ") + it.name } ?: "ไม่พบชื่อนี้ กดแก้",
+                                fontSize = 12.sp, color = if (p.hit == null) F_ORANGE else F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        AppButton({ editing = if (editing == p.read) null else p.read; typed = p.hit?.sym ?: p.read }, enabled = !busy, compact = true) { Text("แก้") }
+                    }
+                    if (editing == p.read) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(typed, { typed = it.uppercase().trim() }, singleLine = true, modifier = Modifier.weight(1f))
+                        AppButton({
+                            busy = true
+                            scope.launch {
+                                val hit = try { withContext(Dispatchers.IO) { lookUp(typed) } } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                                if (hit == null) message = "ไม่พบ $typed" else {
+                                    message = null
+                                    picks = picks.map { if (it.read == p.read) it.copy(hit = hit, on = hit.sym !in have) else it }.distinctBy { it.hit?.sym ?: it.read }
+                                    editing = null
+                                }
+                                busy = false
+                            }
+                        }, enabled = !busy && typed.isNotBlank(), compact = true) { Text("ตกลง") }
+                    }
+                }
+            }
+        }
+    )
+}
 
 @Composable
 private fun AddCustomDialog(ctx: Context, onClose: () -> Unit, onAdded: () -> Unit) {
