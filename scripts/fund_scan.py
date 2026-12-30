@@ -166,6 +166,9 @@ def one_off(paid, now):
         return False
     rest = [v for _, v in paid]
     rest.remove(max(this))
+    top = sorted(this)
+    if len(top) > 1 and top[-1] <= 2.5 * top[-2]:
+        return False  # several payments went up together: a raise, not a one-off
     return max(this) > 2.5 * median(rest)
 
 

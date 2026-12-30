@@ -151,5 +151,7 @@ ewy, ewt = pay(("25-12-16", 2.037), ("26-12-15", 16.082)), pay(("25-12-16", 2.81
 ais = pay(("25-02-20", 5.74), ("25-08-19", 6.89), ("26-02-27", 27.41), ("26-08-19", 8.69))
 assert fs.one_off(ewy, n30) and fs.one_off(ewt, n30) and fs.one_off(ais, n30)
 ktb = pay(("25-04-16", 1.545), ("25-11-11", .43), ("26-04-10", 2.24), ("26-09-22", .48))
+raised = pay(("25-03-12", .01), ("25-06-11", .01), ("25-09-11", .01), ("25-12-04", .01), ("26-03-11", .01), ("26-06-10", .25), ("26-09-10", .25), ("26-12-04", .25))
+assert not fs.one_off(raised, n30)
 assert not fs.one_off(ktb, n30) and not fs.one_off(q4, 1001 * D) and not fs.one_off([], n30)
 print("all valuation tests passed")
