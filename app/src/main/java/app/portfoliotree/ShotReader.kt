@@ -41,7 +41,7 @@ object ShotReader {
 
     internal fun clean(s: String): String? {
         val t = if (SHAPE.matches(s)) s else if (ALMOST.matches(s)) s.replace('l', 'I').replace('1', 'I').replace('|', 'I').replace('0', 'O') else return null
-        return if (t in WORDS) null else t.replace('.', '-')
+        return if (t in WORDS || s.uppercase() in WORDS) null else t.replace('.', '-')
     }
 
     fun symbols(lines: List<Line>, width: Int): List<Found> {
@@ -58,6 +58,6 @@ object ShotReader {
         }
         // the column most of the symbols with an amount beside them stand in
         val column = hits.filter { amountBeside(it.second) }.maxByOrNull { h -> hits.count { near(h.second, it.second) && amountBeside(it.second) } }?.second
-        return hits.sortedBy { it.second.top }.map { (s, l) -> Found(s, if (column != null) near(l, column) else hits.count { near(l, it.second) } * 2 > hits.size) }
+        return hits.sortedBy { it.second.top }.map { (s, l) -> Found(s, if (column != null) near(l, column) && amountBeside(l) else hits.count { near(l, it.second) } * 2 > hits.size) }
     }
 }
