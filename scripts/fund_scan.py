@@ -210,6 +210,8 @@ def weekly_marks(sym):
     for attempt in range(2):
         try:
             h = yf.Ticker(sym).history(period="max", interval="1wk", auto_adjust=False).dropna(subset=["High", "Low", "Close"])
+            if len(h) < stages.MIN_WEEKS and sym.startswith("^"):  # Yahoo gives an index one row for "max"
+                h = yf.Ticker(sym).history(start="1990-01-01", interval="1wk", auto_adjust=False).dropna(subset=["High", "Low", "Close"])
             if len(h):
                 bars = stages.fold_live(list(h.index), [(float(a), float(b), float(c)) for a, b, c in zip(h["High"], h["Low"], h["Close"])])
                 return {"dca": dca_zone(bars), "stage": stages.stage(bars)}
