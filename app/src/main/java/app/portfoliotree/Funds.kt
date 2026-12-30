@@ -244,9 +244,11 @@ private class Hits(val key: String, val title: String, val funds: List<EtfRow>, 
     val size get() = funds.size + stocks.size
 }
 
+private val WORLD: Set<String> = (FUND_INTL + FUND_COUNTRIES).map { it.sym }.toSet() + "VYMI" - "SET50"
+
 private fun marketOf(r: EtfRow): String = when {
     r.sym == "SET50" || r.sym.endsWith(".BK") -> TH
-    r.other || r.intl || r.sym == "VYMI" || r.sym == "IAUI" || r.sym.contains('.') -> ELSE
+    r.other || r.sym in WORLD || r.sym == "IAUI" || r.sym.contains('.') -> ELSE
     else -> US
 }
 
@@ -267,8 +269,8 @@ private fun hitsOf(rows: List<EtfRow>, f: ListFilter, weekly: Boolean): List<Hit
         out.add(Hits(g.sym, g.sector + " · " + g.sym, if (g.sym !in DIV_HIDDEN && fits(g)) listOf(g) else emptyList(), stocks))
     }
     val rest = main.filter { marketOf(it) == ELSE && it.sym !in DIV_HIDDEN && fits(it) }.sortedByDescending { best(it.scoreFor(weekly)) }
-    out.add(Hits("world", "ประเทศและภูมิภาค", rest.filter { it.intl || it.sym == "VYMI" }, emptyList()))
-    out.add(Hits("macro", "บิตคอยน์ ทองคำ พันธบัตร", rest.filter { !it.intl && it.sym != "VYMI" }, emptyList()))
+    out.add(Hits("world", "ประเทศและภูมิภาค", rest.filter { it.sym in WORLD }, emptyList()))
+    out.add(Hits("macro", "บิตคอยน์ ทองคำ พันธบัตร", rest.filter { it.sym !in WORLD }, emptyList()))
     return out.filter { it.size > 0 }
 }
 
