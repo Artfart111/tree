@@ -66,11 +66,9 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
-class Candle(val t: Long, val o: Double, val h: Double, val l: Double, val c: Double, val v: Double)
-
 class ChartData(
     val d: List<Candle>, val w: List<Candle>, val m: List<Candle>,
-    val dEma: List<Double?>, val wEma: List<Double?>
+    val dEma: List<Double?>, val wEma: List<Double?>, val stage: StageInfo?
 )
 
 /** Times to buy bit by bit: weekly candles touching the weekly EMA200. Shown only, never part of the score. */
@@ -178,7 +176,7 @@ object ChartLoader {
                     Triple(a.await(), b.await(), c.await())
                 }
                 if (d.isEmpty() && w.isEmpty()) continue
-                return@withContext ChartData(d, w, m, emaSeries(d), emaSeries(w))
+                return@withContext ChartData(d, w, m, emaSeries(d), emaSeries(w), Stages.of(w))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -211,6 +209,41 @@ private val C_DAY = Color(0xFFFF9800)
 private val C_GRID = Color(0xFF263857)
 private val C_TAG = Color(0xFFDCE6F7)
 private val PAD_R = 60.dp
+private val C_FIBO = Color(0xFFD7A6FF)
+private val FIBO = listOf(0.382, 0.5, 0.618)
+private val STAGE_NAMES = listOf("", "สร้างฐาน", "ขาขึ้น", "เริ่มอ่อนแรง", "ขาลง")
+private val STAGE_COLORS = listOf(Color.Transparent, Color(0xFF7C9BFF), Color(0xFF45C486), Color(0xFFE8B931), Color(0xFFEF6B66))
+
+/** Stage of every candle on the chart (0 = none). A monthly candle takes the last week that started in it. */
+private fun stageOf(cs: List<Candle>, w: List<Candle>, weeks: IntArray, monthly: Boolean): IntArray {
+    var j = -1
+    return IntArray(cs.size) { i ->
+        val until = if (!monthly) cs[i].t else if (i + 1 < cs.size) cs[i + 1].t - 1 else Long.MAX_VALUE
+        while (j + 1 < w.size && w[j + 1].t <= until) j++
+        if (j < 0) 0 else weeks[j]
+    }
+}
+
+/** What the stage means and this asset's own habits; opens from the stage label. */
+private fun stageNotes(s: StageInfo): List<Pair<String, String>> {
+    val pct = { x: Double -> String.format(Locale.US, "%.0f%%", x * 100) }
+    val fall = 1 - s.last / s.high
+    val back = if (s.high > s.low) (s.high - s.last) / (s.high - s.low) else 0.0
+    return listOfNotNull(
+        "ตอนนี้" to when (s.now) {
+            1 -> "หยุดลงแล้ว กำลังสร้างฐาน ยังไม่ยืนยันขาขึ้น อาจกลับลงได้"
+            2 -> "แนวโน้มขาขึ้น"
+            3 -> "หยุดขึ้นแล้ว ยังไม่ยืนยันขาลง ถ้าขึ้นต่อจะกลับเป็น Stage 2"
+            else -> "แนวโน้มขาลง ถ้าจะซื้อให้ทยอยช้าๆ อาจลงต่อ\nไม่ใช่สัญญาณขาย: ทดสอบย้อนหลังแล้ว ขายตอนนี้มักแพ้ถือยาว"
+        },
+        if (s.next > 0 && s.passed >= 3) "ใกล้เปลี่ยน" to "อาจเป็น Stage ${s.next} ${STAGE_NAMES[s.next]} (ครบ ${s.passed} จาก ${Stages.CONFIRM} สัปดาห์)" else null,
+        "นิสัย" to (if (s.swing < 0.04) "นิ่ง" else if (s.swing < 0.065) "ปานกลาง" else "เหวี่ยงแรง") + " ปกติแกว่ง " + pct(s.swing) + " ต่อสัปดาห์",
+        "RSI" to String.format(Locale.US, "ตอนนี้ %.0f · ปกติ %.0f–%.0f", s.rsi, s.rsiLow, s.rsiHigh),
+        s.flow?.let { "แรงซื้อขาย 26 สัปดาห์" to if (it > 0.1) "ซื้อมากกว่าขาย" else if (it < -0.1) "ขายมากกว่าซื้อ" else "ใกล้เคียงกัน" },
+        "ย่อจากยอด 5 ปี" to pct(fall) + " · คืนกำไรของขาขึ้นรอบนั้น " + (if (back > 1) "หมดแล้ว" else pct(back)),
+        "คิดจากอะไร" to "เส้น EMA200 วันและสัปดาห์ กับ RSI เทียบนิสัยของตัวเอง ต้องครบ 6 สัปดาห์ถึงเปลี่ยน\nไม่ใช้คิดคะแนน"
+    )
+}
 
 private fun dateOf(t: Long): String =
     java.text.SimpleDateFormat("d MMM yyyy", Locale.US).format(java.util.Date(t * 1000))
@@ -271,6 +304,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
     var tf by remember { mutableStateOf(0) }
     // selected range chip, or -1 after a timeframe change (the view then covers no preset range)
     var rangeIdx by remember { mutableStateOf(0) }
+    var fibo by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
 
     LaunchedEffect(sym, tryNo) {
@@ -288,6 +322,10 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             if (inZone) DcaZoneTag(Modifier.padding(start = 8.dp))
         }
         Text(title, fontSize = 13.sp, color = Tone.muted)
+        data?.stage?.let { s ->
+            val color = STAGE_COLORS[s.now]
+            NotesLabel("Stage ${s.now} · ${STAGE_NAMES[s.now]} · ${s.since} สัปดาห์" + (if (s.now == 1 || s.now == 3) " · รอยืนยัน" else ""), "$sym · Stage ${s.now}", stageNotes(s), color)
+        }
         val d = data
         if (d == null) {
             if (error != null) {
@@ -305,6 +343,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
         val weekLine = remember(d, tf) { if (tf == 1) d.wEma else cs.map { emaAt(d.w, d.wEma, it.t) } }
         val dayLine = remember(d, tf) { if (tf == 0) d.dEma else cs.map { emaAt(d.d, d.dEma, it.t) } }
         val zones = remember(d, tf) { if (tf == 2) emptyList() else DcaZone.on(cs, d.w, DcaZone.zones(d.w, d.wEma)) }
+        val stages = remember(d, tf) { d.stage?.let { stageOf(cs, d.w, it.weeks, tf == 2) } }
         // candles on screen after a reset (double tap); set by the range and timeframe chips
         var home by remember(d) {
             val n = if (rangeIdx >= 0) PRESETS[tf][rangeIdx] else TF_BARS.toInt()
@@ -346,6 +385,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                 show(PRESETS[tf][i].toFloat(), total)
                 rangeIdx = i
             } }
+            if (d.stage != null) ChartChip("Fibo", fibo) { fibo = !fibo }
         }
         if (total == 0) {
             Text("ไม่มีข้อมูลราคา", fontSize = 13.sp, color = Tone.muted, modifier = Modifier.padding(top = 16.dp))
@@ -448,7 +488,8 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     }
             ) {
                 val padT = 8.dp.toPx()
-                val padB = 20.dp.toPx()
+                val band = if (stages == null) 0f else 16.dp.toPx()
+                val padB = 20.dp.toPx() + band
                 val w = size.width - padRpx
                 val hAll = size.height - padT - padB
                 val priceH = hAll * 0.80f
@@ -498,6 +539,23 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     drawIntoCanvas { it.nativeCanvas.drawText(label, lx, size.height - 5.dp.toPx(), labelPaint) }
                 }
 
+                // stage band between the volume and the dates
+                if (stages != null) clipRect(0f, 0f, w, size.height) {
+                    val top = size.height - padB + 2.dp.toPx()
+                    val num = android.graphics.Paint().apply { color = 0xFF0F1B30.toInt(); textSize = 10.sp.toPx(); isAntiAlias = true; isFakeBoldText = true; textAlign = android.graphics.Paint.Align.CENTER }
+                    var i = first
+                    while (i <= last) {
+                        var j = i
+                        while (j < last && stages[j + 1] == stages[i]) j++
+                        if (stages[i] > 0) {
+                            val a = maxOf(x(i) - step / 2, 0f)
+                            val b = minOf(x(j) + step / 2, w)
+                            drawRoundRect(STAGE_COLORS[stages[i]], Offset(a, top), Size(maxOf(b - a - 1.5f, 1f), band - 2.dp.toPx()), CornerRadius(2.dp.toPx()))
+                            if (b - a > 12.dp.toPx()) drawIntoCanvas { it.nativeCanvas.drawText("${stages[i]}", (a + b) / 2, top + band / 2 + 2.6.dp.toPx(), num) }
+                        }
+                        i = j + 1
+                    }
+                }
                 clipRect(0f, 0f, w, size.height - padB) {
                     val bw = (step * 0.7f).coerceIn(1f, 40f)
                     for (i in first..last) {
@@ -540,6 +598,15 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                         val cy = (y(top) + y(bot)) / 2
                         drawOval(Tone.green, Offset(cx - rx, cy - ry), Size(rx * 2, ry * 2), style = Stroke((if (far) 1.2.dp else 2.dp).toPx()))
                     }
+                    if (fibo) d.stage?.let { s ->
+                        val fp = android.graphics.Paint().apply { color = 0xFFD7A6FF.toInt(); textSize = 10.sp.toPx(); isAntiAlias = true }
+                        for (f in FIBO) {
+                            val v = s.high - (s.high - s.low) * f
+                            if (v < lo || v > hi) continue
+                            drawLine(C_FIBO, Offset(0f, y(v)), Offset(w, y(v)), 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)))
+                            drawIntoCanvas { it.nativeCanvas.drawText(String.format(Locale.US, "%.0f%% · ", f * 100) + px(v), 4.dp.toPx(), y(v) - 3.dp.toPx(), fp) }
+                        }
+                    }
                     // last price: dashed line across the plot
                     val lastC = cs[total - 1]
                     val lastCol = if (lastC.c >= (if (total > 1) cs[total - 2].c else lastC.o)) C_UP else C_DOWN
@@ -574,7 +641,7 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
                     val dl = dateOf(cs[ci].t)
                     val tw = tagPaint.measureText(dl) + 10.dp.toPx()
                     val dx = (cxp - tw / 2).coerceIn(0f, w - tw)
-                    drawRoundRect(C_TAG, Offset(dx, size.height - padB + 2.dp.toPx()), Size(tw, 16.dp.toPx()), CornerRadius(3.dp.toPx()))
+                    drawRoundRect(C_TAG, Offset(dx, size.height - 18.dp.toPx()), Size(tw, 16.dp.toPx()), CornerRadius(3.dp.toPx()))
                     drawIntoCanvas { it.nativeCanvas.drawText(dl, dx + 5.dp.toPx(), size.height - 6.dp.toPx(), tagPaint) }
                 }
             }
@@ -592,6 +659,8 @@ fun ChartScreen(sym: String, title: String, onBack: () -> Unit) {
             "ดูราคาแต่ละวัน" to "กดค้างแล้วลาก",
             "เส้น" to "น้ำเงิน W = EMA200 สัปดาห์ · ส้ม D = EMA200 วัน",
             "วงเขียว = DCA Zone" to "แท่งสัปดาห์แตะเส้น EMA200 สัปดาห์ ใช้ดูจังหวะทยอยซื้อ\nแตะแล้วลงต่อก็มี ควรดูความถูกแพงและพื้นฐานด้วย",
+            "แถบสี Stage" to "1 สร้างฐาน · 2 ขาขึ้น · 3 เริ่มอ่อนแรง · 4 ขาลง\nแตะป้าย Stage เพื่อดูรายละเอียด\nช่วงล่าสุดอาจถูกแก้ทีหลัง เช่น 3 กลับเป็น 2 ถ้าแค่พักตัว อดีตจึงดูแม่นกว่าตอนใช้จริง",
+            "Fibo" to "เส้นม่วง 38 / 50 / 62% ของขาขึ้นรอบใหญ่ใน 5 ปี ใช้ดูระดับราคาเท่านั้น ราคาหยุดแถวนี้บ่อยกว่าจุดอื่นแค่เล็กน้อย",
             "ข้อมูล" to "Yahoo Finance"
         ), Modifier.padding(top = 8.dp))
     }

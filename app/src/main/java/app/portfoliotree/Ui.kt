@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
@@ -143,20 +144,35 @@ internal fun AppButton(
 internal fun InfoButton(label: String, entries: List<Pair<String, String>>, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     AppButton({ open = true }, modifier) { Text("ⓘ $label", maxLines = 1) }
-    if (open) AlertDialog(
-        onDismissRequest = { open = false },
-        confirmButton = { AppButton({ open = false }) { Text("ปิด") } },
-        title = { Text(label) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                entries.forEach { (head, body) ->
-                    Text(head, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
-                    Text(body, fontSize = 14.sp, lineHeight = 20.sp)
-                }
+    if (open) NotesDialog(label, entries) { open = false }
+}
+
+/** A coloured outlined label that opens its notes when tapped. */
+@Composable
+internal fun NotesLabel(text: String, title: String, entries: List<Pair<String, String>>, color: Color) {
+    var open by remember { mutableStateOf(false) }
+    Text(
+        "$text  ⓘ", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1,
+        modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(50)).border(1.5.dp, color, RoundedCornerShape(50))
+            .clickable { open = true }.padding(horizontal = 14.dp, vertical = 6.dp)
+    )
+    if (open) NotesDialog(title, entries) { open = false }
+}
+
+@Composable
+private fun NotesDialog(title: String, entries: List<Pair<String, String>>, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    confirmButton = { AppButton(onClose) { Text("ปิด") } },
+    title = { Text(title) },
+    text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            entries.forEach { (head, body) ->
+                Text(head, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                Text(body, fontSize = 14.sp, lineHeight = 20.sp)
             }
         }
-    )
-}
+    }
+)
 
 /** Asks before something that cannot be undone. */
 @Composable
