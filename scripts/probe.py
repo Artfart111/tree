@@ -17,7 +17,7 @@ def rsi(c,p=14):
     return o
 WV={"1":.5,"2":-.2,"3":1,"4":0,"5":.5,"a":-1,"b":-.2,"c":-.7,"0":0}
 def feats(a):
-    s,O,H,L,C,A,V,T=a; n=len(C); e40=ema(C,40); e200=ema(C,200); R=rsi(C); F={}
+    s,O,H,L,C,A,V,T=a; n=len(C); L=np.where(L>0,L,C); H=np.maximum(H,C); e40=ema(C,40); e200=ema(C,200); R=rsi(C); F={}
     d=np.full(n,0.); sl=np.zeros(n); lw=np.zeros(n); fib=np.zeros(n); vol=np.zeros(n); ell=np.zeros(n)
     r=np.sign(np.diff(C,prepend=C[0]))
     w=[[0,O[i],H[i],L[i],C[i]] for i in range(n)]; last=0.
