@@ -34,6 +34,9 @@ def top():
 sh("shell","cmd","uimode","night","no"); sh("logcat","-c")
 sh("shell","am","start","-W","-n",f"{PK}/.FundsActivity"); waitfor("สินค้าฟุ่มเฟือย",120); time.sleep(3); shot("01_scan")
 
+sh('shell','settings','put','global','hide_error_dialogs','1')
+w=[z for s,z in nodes() if s=='Wait']
+if w: sh('shell','input','tap',str((w[0][0]+w[0][2])//2),str((w[0][1]+w[0][3])//2)); time.sleep(3)
 def add(q,sym):
     tap('+ เพิ่มหุ้น'); time.sleep(1); b=[z for s,z in nodes() if 'ชื่อหรือสัญลักษณ์' in s][0]; sh('shell','input','tap','540',str((b[1]+b[3])//2)); time.sleep(1); sh('shell','input','text',q); time.sleep(7); shot('d_'+sym)
     c=[(s,z) for s,z in nodes() if s.split(' ')[0]==sym or s.startswith(sym)]; print('HITS',c[:4]); z=c[-1][1]; sh('shell','input','tap',str((z[0]+z[2])//2),str((z[1]+z[3])//2)); time.sleep(20); top()
