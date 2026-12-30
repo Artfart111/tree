@@ -12,5 +12,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install -q yfinance lxml xlrd pandas openpyxl
+      - run: pip install -q yfinance lxml xlrd pandas openpyxl scikit-learn numpy
       - run: python scripts/probe.py
