@@ -1,4 +1,5 @@
 """python scripts/test_valuation.py — checks the valuation maths on made-up data (no network)."""
+import sys
 import math
 import quality as qa
 import valuation as va
@@ -110,4 +111,47 @@ assert va.match_currency(px, q, [(True, lambda t: 1.1)], fair * 4) is q  # a one
 # Growth out of a loss is not a percentage
 assert qa.steady_growth([-3, -2, -1, 1, 2]) is None
 assert qa.quality([-3, -2, -1, -0.5, 1, 2, 2.5], [1, 2, 3], [9, 9, 9], 0.1, 0.1, 1)[1] is None
+# Company holdings lists: 15 largest, and only when the list is recent and is the same fund
+import types
+from datetime import date
+sys.modules.setdefault("yfinance", types.ModuleType("yfinance"))
+import fund_scan as fs
+day = date(2026, 12, 28)
+rows = [("A" + chr(65 + i), "n", 0.06 - i / 1000) for i in range(20)] + [("BRK.B", "b", 0.2), ("-", "cash", 0.3), (None, "x", 0.1), ("CASH_USD", "c", 0.1)]
+got = fs.clean_holdings(rows, day, ["BRK-B", "AA", "AB"], day)
+assert len(got) == 15 and got[0][0] == "BRK-B" and got[1][0] == "AA"
+assert fs.clean_holdings(rows, date(2026, 10, 1), [], day) is None      # old
+assert fs.clean_holdings(rows[:9], day, [], day) is None                 # incomplete
+assert fs.clean_holdings(rows, day, ["X", "Y", "AA"], day) is None       # another fund
+assert len(fs.SET50_STOCKS) == len(set(fs.SET50_STOCKS)) == 15
+# DCA zone: a weekly candle on the EMA200 this week or last, price still near the line
+flat_w = [(101, 99, 100)] * 250
+assert fs.dca_zone(flat_w)
+assert not fs.dca_zone(flat_w[:150])                                          # line does not exist yet
+assert fs.dca_zone(flat_w + [(104, 101.5, 103)])                              # touched last week, still near
+assert not fs.dca_zone(flat_w + [(104, 101.5, 103)] * 2)                      # two weeks clear of it
+assert not fs.dca_zone(flat_w + [(110, 99, 109)])                             # touched, but already 9% away
+assert not fs.dca_zone(flat_w + [(100, 85, 86)])                              # fell through it
+# Dividends of the latest 12 months: a date that moves a few days must not add or lose a payment
+D = 86400
+q4 = [(1000 * D - k * 91 * D, 1.0) for k in range(7)][::-1]
+assert fs.paid_yield(q4, 100, 1001 * D) == fs.paid_yield(q4, 100, 1085 * D) == 0.04
+assert fs.paid_yield([(1000 * D - 364 * D, 1.0)] + q4[-4:], 100, 1000.5 * D) == 0.04
+assert fs.paid_yield([(700 * D, 3.0)], 100, 1000 * D) == 0.03                # once a year
+assert fs.paid_yield([(500 * D, 3.0)], 100, 1000 * D) == 0.0                 # stopped paying
+assert fs.paid_yield([], 100, 1000 * D) == 0.0 and fs.paid_yield([], None, 0) is None
+# Real payment lists of December 2026
+import calendar
+pay = lambda *x: [(calendar.timegm(time.strptime(d, "%y-%m-%d")), v) for d, v in x]
+import time
+n30 = pay(("26-12-30", 0))[0][0]
+icbc = pay(("25-07-03", .18), ("25-12-04", .156), ("26-05-04", .194), ("26-10-09", .177))
+assert abs(sum(fs.last_year(icbc, n30)) - .371) < 1e-9 and not fs.one_off(icbc, n30)
+ewy, ewt = pay(("25-12-16", 2.037), ("26-12-15", 16.082)), pay(("25-12-16", 2.816), ("26-12-15", 7.452))
+ais = pay(("25-02-20", 5.74), ("25-08-19", 6.89), ("26-02-27", 27.41), ("26-08-19", 8.69))
+assert fs.one_off(ewy, n30) and fs.one_off(ewt, n30) and fs.one_off(ais, n30)
+ktb = pay(("25-04-16", 1.545), ("25-11-11", .43), ("26-04-10", 2.24), ("26-09-22", .48))
+raised = pay(("25-03-12", .01), ("25-06-11", .01), ("25-09-11", .01), ("25-12-04", .01), ("26-03-11", .01), ("26-06-10", .25), ("26-09-10", .25), ("26-12-04", .25))
+assert not fs.one_off(raised, n30)
+assert not fs.one_off(ktb, n30) and not fs.one_off(q4, 1001 * D) and not fs.one_off([], n30)
 print("all valuation tests passed")

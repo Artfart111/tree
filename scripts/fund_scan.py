@@ -11,7 +11,7 @@ import re
 import sys
 import time
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import yfinance as yf
 
@@ -42,7 +42,7 @@ OTHERS = [
 ]
 
 # Thailand uses the SET50 stocks instead of the THD ETF. Update when SET revises the index (Jan 1 / Jul 1).
-SET50_STOCKS = [x + ".BK" for x in "DELTA ADVANC GULF AOT PTT CPALL PTTEP KBANK".split()]  # 8 largest SET50 by market value (approximate)
+SET50_STOCKS = [x + ".BK" for x in "DELTA PTT ADVANC GULF AOT KTB KBANK PTTEP SCB CPALL TRUE BBL BDMS CPN SCC".split()]  # 15 largest by market value, Dec 2026
 SET50_INDEX = ["^SET50.BK", "^SET.BK"]
 
 # Cheap/expensive 60%, quality 25%, trend 15%. Dividend funds also count their dividend record.
@@ -70,6 +70,9 @@ DIVIDEND = [
     ("IAUI", "Income", "ทอง + ออปชันรับรายได้", "proxy:GLD"),
     ("QQQ", "อ้างอิง", "Nasdaq-100 (วัดความถูกแพงของ GPIQ)", "ref"),
 ]
+
+
+TOP = 15  # holdings per fund where the fund company publishes its list; Yahoo itself only ever gives 10
 
 
 def num(x):
@@ -141,12 +144,42 @@ def div_score(r):
     return sum(parts) / len(parts) * 100 if parts else None
 
 
+_PAID = {}  # symbol -> [(epoch seconds, dividend)], kept from the daily price request
+
+
+def last_year(paid, now):
+    """Payments of the latest 12 months. Dates move a few days between years, so allow 15 days more,
+    but never a payment 350 days or more before the latest one: that is last year's of the same kind."""
+    got = [p for p in paid if now - 380 * 86400 < p[0] <= now]
+    return [v for t, v in got if got[-1][0] - t < 350 * 86400]
+
+
+def paid_yield(paid, price, now):
+    """Dividends really paid over the latest 12 months / price; 0.0 when none were paid."""
+    return sum(last_year(paid, now)) / price if price else None
+
+
+def one_off(paid, now):
+    """True when one unusually large payment more than doubled the year's dividends, so the yield will not last."""
+    this, before = last_year(paid, now), last_year(paid, now - 365 * 86400)
+    if not this or not before or sum(this) <= 2 * sum(before):
+        return False
+    rest = [v for _, v in paid]
+    rest.remove(max(this))
+    top = sorted(this)
+    if len(top) > 1 and top[-1] <= 2.5 * top[-2]:
+        return False  # several payments went up together: a raise, not a one-off
+    return max(this) > 2.5 * median(rest)
+
+
 def history(sym, period="2y", interval="1d"):
     """[(epoch seconds, close)], oldest first."""
     for attempt in range(3):
         try:
-            h = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=False)["Close"]
-            c = [(t.timestamp(), num(v)) for t, v in h.items()]
+            h = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=False)
+            if interval == "1d" and "Dividends" in h:
+                _PAID[sym] = [(t.timestamp(), float(v)) for t, v in h["Dividends"].items() if v > 0]
+            c = [(t.timestamp(), num(v)) for t, v in h["Close"].items()]
             c = [x for x in c if x[1] is not None]
             if c:
                 return c
@@ -154,6 +187,34 @@ def history(sym, period="2y", interval="1d"):
             print(f"  history {sym}: {e}", file=sys.stderr)
         time.sleep(2 * (attempt + 1))
     return []
+
+
+def dca_zone(bars):
+    """True when the weekly candle of this week or last touched its EMA200 and the price is still within 5% of the line.
+
+    bars = [(high, low, close)], oldest first. Same rule as DcaZone in Chart.kt; shown only, never scored.
+    """
+    if len(bars) < 201:
+        return False
+    k = 2 / 201
+    e = before = sum(b[2] for b in bars[:200]) / 200
+    for b in bars[200:]:
+        before, e = e, b[2] * k + e * (1 - k)
+    touched = any(low <= line <= high for (high, low, _), line in zip(bars[-2:], (before, e)))
+    return touched and abs(bars[-1][2] / e - 1) <= 0.05
+
+
+def in_dca_zone(sym):
+    """The whole weekly history, so the line is the one drawn in the app's chart."""
+    for attempt in range(2):
+        try:
+            h = yf.Ticker(sym).history(period="max", interval="1wk", auto_adjust=False).dropna(subset=["High", "Low", "Close"])
+            if len(h):
+                return dca_zone([(float(a), float(b), float(c)) for a, b, c in zip(h["High"], h["Low"], h["Close"])])
+        except Exception as e:  # noqa: BLE001
+            print(f"  weekly {sym}: {e}", file=sys.stderr)
+        time.sleep(2 * (attempt + 1))
+    return False
 
 
 def closes(sym, period="2y", interval="1d"):
@@ -269,7 +330,8 @@ def fetch_stock(sym):
             "group": SECTOR_FUND.get(i.get("sector")) if i.get("country") == "United States" else None,
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
-            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv}
+            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, "dca": in_dca_zone(sym),
+            "yld": paid_yield(_PAID[sym], price, time.time()) if sym in _PAID else None, "yldOnce": one_off(_PAID.get(sym, []), time.time())}
 
 
 def statements(sym, industry):
@@ -369,6 +431,60 @@ def div_stats(sym, price):
         return None, None, None
 
 
+def spdr_list(sym):
+    """[(symbol, name, weight)] and the date from State Street's daily holdings file."""
+    import openpyxl
+    u = f"https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{sym.lower()}.xlsx"
+    raw = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read()
+    rows = [list(r) for r in openpyxl.load_workbook(io.BytesIO(raw)).active.iter_rows(values_only=True)]
+    at = next(i for i, r in enumerate(rows) if "Ticker" in r and "Weight" in r)
+    asof = next(re.search(r"\d{1,2}-[A-Z][a-z]{2}-\d{4}", str(c)) for r in rows[:at] for c in r if "As of" in str(c))
+    t, n, w = (rows[at].index(k) for k in ("Ticker", "Name", "Weight"))
+    return [(r[t], r[n], (num(r[w]) or 0) / 100) for r in rows[at + 1:] if len(r) > max(t, n, w)], datetime.strptime(asof.group(), "%d-%b-%Y").date()
+
+
+def invesco_list(sym):
+    """The same from Invesco."""
+    u = f"https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/{sym}/holdings/fund?idType=ticker&interval=monthly&productType=ETF"
+    d = json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60).read())
+    return ([(h.get("ticker"), h.get("issuerName"), (num(h.get("percentageOfTotalNetAssets")) or 0) / 100) for h in d["holdings"]],
+            date.fromisoformat(d["effectiveDate"]))
+
+
+def clean_holdings(rows, asof, yahoo, today):
+    """The TOP largest stocks, or None when the list is old, incomplete or does not look like the same fund as Yahoo's."""
+    if (today - asof).days > 45:
+        return None
+    best = {}
+    for s, name, w in rows:
+        s = str(s or "").strip().replace(".", "-").replace("/", "-")
+        if re.fullmatch(r"[A-Z]{1,5}(-[A-Z])?", s) and s not in CASH_LINES and w > 0:
+            best[s] = (s, str(name or s).strip(), w)
+    top = sorted(best.values(), key=lambda x: -x[2])[:TOP]
+    if len(top) < TOP or not 0.25 <= sum(x[2] for x in top) <= 1.0:
+        return None
+    if yahoo and len({x[0] for x in top} & set(yahoo)) < 0.7 * len(yahoo):
+        return None
+    return top
+
+
+def company_holdings(sym, yahoo):
+    """TOP holdings from the fund company's own list; None means use Yahoo's 10."""
+    read = spdr_list if sym in {s for s, _, _ in SECTORS} else invesco_list if sym == "QQQ" else None
+    if read is None:
+        return None
+    for attempt in range(3):
+        try:
+            got = clean_holdings(*read(sym), yahoo, date.today())
+            if got is None:
+                print(f"  holdings {sym}: company list not usable, keeping Yahoo's", file=sys.stderr)
+            return got
+        except Exception as e:  # noqa: BLE001
+            print(f"  holdings {sym}: {e!r}", file=sys.stderr)
+            time.sleep(5 * (attempt + 1))
+    return None
+
+
 def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     idx = sym
     if sym == "SET50":
@@ -389,20 +505,22 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     dist_w = price / ema_w - 1 if ema_w else None
     old = [v for t, v in wpx if t <= time.time() - 365 * 86400]
     i = info(idx)
-    yld = num(i.get("yield"))
+    yld = paid_yield(_PAID[idx], price, time.time()) if idx in _PAID and sym != "SET50" else None
     exp = num(i.get("netExpenseRatio"))
     exp = exp / 100 if exp is not None else None
     holdings, whole = [], (None, None, None)
     if sym == "SET50":
         for s_ in SET50_STOCKS:
             holdings.append(stock(s_, s_.replace(".BK", ""), 0.0))
+        ys = [h["yld"] for h in holdings if h["yld"] is not None]
+        yld = sum(ys) / len(ys) if ys else None  # an index pays nothing itself: plain average of its 15 stocks
     elif not other and not kind.startswith("proxy:"):
         try:
             fd = yf.Ticker(sym).funds_data
-            th = fd.top_holdings
-            for s, row in list(th.iterrows())[:10]:
-                if str(s) not in CASH_LINES:
-                    holdings.append(stock(fix_symbol(str(s)), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0))
+            top = [(fix_symbol(str(s)), str(row.get("Name", s)), num(row.get("Holding Percent")) or 0.0)
+                   for s, row in list(fd.top_holdings.iterrows())[:10] if str(s) not in CASH_LINES]
+            for s, name, w in company_holdings(sym, [t[0] for t in top]) or top:
+                holdings.append(stock(s, name, w))
             eh = fd.equity_holdings.iloc[:, 0]
             whole = va.whole_fund({"pe": num(eh.get("Price/Earnings")), "pb": num(eh.get("Price/Book")), "pcf": num(eh.get("Price/Cashflow"))})
         except Exception as ex:  # noqa: BLE001
@@ -424,12 +542,12 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
         "upside": weighted(holdings, "upside"), "pe": whole[0] or pe_agg(holdings), "pb": whole[1], "pcf": whole[2], "val": val, "valParts": parts, "warn": warn, "roe": weighted(holdings, "roe"),
-        "yld": yld, "expense": exp, "score": None, "holdings": holdings,
+        "yld": yld, "yldOnce": sym != "SET50" and one_off(_PAID.get(idx, []), time.time()), "expense": exp, "score": None, "holdings": holdings,
         "err": NO_DATA if val is None and not other and not kind.startswith("proxy:") else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund,
         "growthMed": weighted(holdings, "growthMed"), "upShare": weighted(holdings, "upShare"), **dict(zip(("debtLabel", "debt"), fund_debt(holdings))), "peRef": None, "factors": [],
-        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w,
+        "intl": intl, "parent": parent, "emaW": ema_w, "emaDistW": dist_w, "dca": in_dca_zone(idx),
         **({"chg1y": price / old[-1] - 1} if other and old else {}),
         **dict(zip(("dyld", "dgrow", "dyears"), div_stats(sym, price) if parent == DIV_PARENT and kind != "ref" else (None, None, None))),
     }
@@ -709,7 +827,7 @@ def main():
         k = dkinds.get(r["sym"], "") if r["parent"] == DIV_PARENT else ""
         src = by.get(k.split(":", 1)[1]) if k.startswith("proxy:") else None
         if src and src.get("score") is not None and r.get("price") is not None:
-            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "factors", "val", "valParts", "warn", "err", "score"):
+            for f in ("pe", "peRef", "fund", "roe", "de", "margin", "growth", "growthMed", "upShare", "debtLabel", "debt", "ema", "emaDist", "emaW", "emaDistW", "dca", "factors", "val", "valParts", "warn", "err", "score"):
                 r[f] = src.get(f)
     out.sort(key=lambda r: r["score"] if r["score"] is not None else -1, reverse=True)
     with open("funds.json", "w", encoding="utf-8") as f:
