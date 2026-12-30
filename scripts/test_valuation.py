@@ -132,4 +132,26 @@ assert fs.dca_zone(flat_w + [(104, 101.5, 103)])                              # 
 assert not fs.dca_zone(flat_w + [(104, 101.5, 103)] * 2)                      # two weeks clear of it
 assert not fs.dca_zone(flat_w + [(110, 99, 109)])                             # touched, but already 9% away
 assert not fs.dca_zone(flat_w + [(100, 85, 86)])                              # fell through it
+# Dividends of the latest 12 months: a date that moves a few days must not add or lose a payment
+D = 86400
+q4 = [(1000 * D - k * 91 * D, 1.0) for k in range(7)][::-1]
+assert fs.paid_yield(q4, 100, 1001 * D) == fs.paid_yield(q4, 100, 1085 * D) == 0.04
+assert fs.paid_yield([(1000 * D - 364 * D, 1.0)] + q4[-4:], 100, 1000.5 * D) == 0.04
+assert fs.paid_yield([(700 * D, 3.0)], 100, 1000 * D) == 0.03                # once a year
+assert fs.paid_yield([(500 * D, 3.0)], 100, 1000 * D) == 0.0                 # stopped paying
+assert fs.paid_yield([], 100, 1000 * D) == 0.0 and fs.paid_yield([], None, 0) is None
+# Real payment lists of December 2026
+import calendar
+pay = lambda *x: [(calendar.timegm(time.strptime(d, "%y-%m-%d")), v) for d, v in x]
+import time
+n30 = pay(("26-12-30", 0))[0][0]
+icbc = pay(("25-07-03", .18), ("25-12-04", .156), ("26-05-04", .194), ("26-10-09", .177))
+assert abs(sum(fs.last_year(icbc, n30)) - .371) < 1e-9 and not fs.one_off(icbc, n30)
+ewy, ewt = pay(("25-12-16", 2.037), ("26-12-15", 16.082)), pay(("25-12-16", 2.816), ("26-12-15", 7.452))
+ais = pay(("25-02-20", 5.74), ("25-08-19", 6.89), ("26-02-27", 27.41), ("26-08-19", 8.69))
+assert fs.one_off(ewy, n30) and fs.one_off(ewt, n30) and fs.one_off(ais, n30)
+ktb = pay(("25-04-16", 1.545), ("25-11-11", .43), ("26-04-10", 2.24), ("26-09-22", .48))
+raised = pay(("25-03-12", .01), ("25-06-11", .01), ("25-09-11", .01), ("25-12-04", .01), ("26-03-11", .01), ("26-06-10", .25), ("26-09-10", .25), ("26-12-04", .25))
+assert not fs.one_off(raised, n30)
+assert not fs.one_off(ktb, n30) and not fs.one_off(q4, 1001 * D) and not fs.one_off([], n30)
 print("all valuation tests passed")
