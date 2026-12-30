@@ -1490,36 +1490,6 @@ private fun FundList(
                 Text("ปกติไม่กี่วินาที ถ้านานกว่านั้นแอปกำลังดึงเอง ราว 5–8 นาที", fontSize = 12.sp, color = F_MUTED)
             }
         }
-        if (rows.isNotEmpty()) {
-            item {
-                FoldHead("อยู่ใน DCA Zone ตอนนี้", zoneFunds.size + zoneStocks.size, isOpen("dca")) { toggle("dca") }
-                if (isOpen("dca") && zoneFunds.isEmpty()) Text("ยังไม่มี ETF ในโซน" + (if (zoneStocks.isEmpty()) " และยังไม่มีหุ้น" else ""), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 6.dp))
-            }
-            if (isOpen("dca")) {
-                items(zoneFunds, key = { "z_" + it.sym }) { r -> FundRow(r, zoneFunds.indexOf(r) + 1, weekly) { onOpen(r.sym) } }
-                items(zoneStocks, key = { "zs_" + it.sym }) { h ->
-                    StockCard(h, zoneFunds.size + zoneStocks.indexOf(h) + 1, weekly, null, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
-                }
-            }
-            item {
-                FoldHead("อันดับทุกอุตสาหกรรม", rows.size, isOpen("rank")) { toggle("rank") }
-            }
-            items(if (isOpen("rank")) rows else emptyList(), key = { it.sym }) { r ->
-                FundRow(r, rows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
-            }
-        }
-        if (others.isNotEmpty()) {
-            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", others.size, isOpen("other")) { toggle("other") } }
-            items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
-                FundRow(r, others.indexOf(r) + 1, weekly) { onOpen(r.sym) }
-            }
-        }
-        if (divRows.isNotEmpty()) {
-            item { FoldHead("ปันผล & Income", divRows.size, isOpen("div")) { toggle("div") } }
-            items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
-                FundRow(r, divRows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
-            }
-        }
         item {
             FoldHead("หุ้นและ ETF ที่เลือกเอง", customRows.size, isOpen("custom")) { toggle("custom") }
             AppButton(onClick = { showAdd = true }) { Text("+ เพิ่มหุ้น/ETF") }
@@ -1542,6 +1512,38 @@ private fun FundList(
                 ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
                 ChartBtn(r.sym, r.sector)
                 AppButton(onClick = { removing = r }, danger = true, compact = true) { Text("✕") }
+            }
+        }
+        if (rows.isNotEmpty()) {
+            item {
+                FoldHead("อันดับทุกอุตสาหกรรม", rows.size, isOpen("rank")) { toggle("rank") }
+            }
+            items(if (isOpen("rank")) rows else emptyList(), key = { it.sym }) { r ->
+                FundRow(r, rows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
+            }
+        }
+        if (others.isNotEmpty()) {
+            item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", others.size, isOpen("other")) { toggle("other") } }
+            items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
+                FundRow(r, others.indexOf(r) + 1, weekly) { onOpen(r.sym) }
+            }
+        }
+        if (divRows.isNotEmpty()) {
+            item { FoldHead("ปันผล & Income", divRows.size, isOpen("div")) { toggle("div") } }
+            items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
+                FundRow(r, divRows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
+            }
+        }
+        if (rows.isNotEmpty()) {
+            item {
+                FoldHead("อยู่ใน DCA Zone ตอนนี้", zoneFunds.size + zoneStocks.size, isOpen("dca")) { toggle("dca") }
+                if (isOpen("dca") && zoneFunds.isEmpty()) Text("ยังไม่มี ETF ในโซน" + (if (zoneStocks.isEmpty()) " และยังไม่มีหุ้น" else ""), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 6.dp))
+            }
+            if (isOpen("dca")) {
+                items(zoneFunds, key = { "z_" + it.sym }) { r -> FundRow(r, zoneFunds.indexOf(r) + 1, weekly) { onOpen(r.sym) } }
+                items(zoneStocks, key = { "zs_" + it.sym }) { h ->
+                    StockCard(h, zoneFunds.size + zoneStocks.indexOf(h) + 1, weekly, null, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
+                }
             }
         }
         item {
