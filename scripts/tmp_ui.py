@@ -63,7 +63,11 @@ p=[c for a,b,c in A if 'hoto taken' in b or 'edia taken' in b]
 if p: sh('shell','input','tap',str((p[0][0]+p[0][2])//2),str((p[0][1]+p[0][3])//2)); time.sleep(2)
 A=alln(); d=[c for a,b,c in A if a.startswith(('Add','Done','Select'))]; print('ZZ add',[a for a,b,c in A if a][:20])
 if d: sh('shell','input','tap',str((d[-1][0]+d[-1][2])//2),str((d[-1][1]+d[-1][3])//2))
-time.sleep(5); shot('03_reading'); time.sleep(12); print('ZZ read',[s for s,_ in nodes()]); shot('04_list')
+time.sleep(5); shot('03_reading'); time.sleep(12)
+for _ in range(40):
+    if not any('กำลัง' in s for s,_ in nodes()): break
+    time.sleep(3)
+print('ZZ read',[s for s,_ in nodes()]); shot('04_list')
 b=[z for s,z in nodes() if s.startswith('เพิ่ม ')]; 
 if b: sh('shell','input','tap',str((b[0][0]+b[0][2])//2),str((b[0][1]+b[0][3])//2)); wait_done()
 print('ZZ after',[s for s,_ in nodes()][:40]); shot('05_added'); sh('shell','input','swipe','540','1900','540','900','400'); time.sleep(2); shot('06_added2')
