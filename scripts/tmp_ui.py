@@ -39,8 +39,8 @@ w=[z for s,z in nodes() if s=='Wait']
 if w: sh('shell','input','tap',str((w[0][0]+w[0][2])//2),str((w[0][1]+w[0][3])//2)); time.sleep(3)
 def add(q,sym):
     tap('+ เพิ่มหุ้น'); time.sleep(1); b=[z for s,z in nodes() if 'ชื่อหรือสัญลักษณ์' in s][0]; sh('shell','input','tap','540',str((b[1]+b[3])//2)); time.sleep(1); sh('shell','input','text',q); time.sleep(7); shot('d_'+sym)
-    c=[(s,z) for s,z in nodes() if s.split(' ')[0]==sym or s.startswith(sym)]; print('HITS',c[:4]); z=c[-1][1]; sh('shell','input','tap',str((z[0]+z[2])//2),str((z[1]+z[3])//2)); time.sleep(20); top()
-for q in ('NVO','MDLZ','TM','PFFD'):
+    c=[(s,z) for s,z in nodes() if s.startswith(sym+' ·')]; print('HITS',c[:4]); z=c[-1][1]; sh('shell','input','tap',str((z[0]+z[2])//2),str((z[1]+z[3])//2)); time.sleep(20); top()
+for q in ('NVO','MDLZ','TM','TSM'):
     try: add(q,q)
     except Exception as e: print('ERR',q,repr(e)); sh('shell','input','keyevent','4'); time.sleep(1)
 top(); shot('02_own'); sh('shell','input','swipe','540','1900','540','900','400'); time.sleep(1); shot('03_own2'); print('YTXT',[s for s,_ in nodes() if 'ปันผล' in s])
