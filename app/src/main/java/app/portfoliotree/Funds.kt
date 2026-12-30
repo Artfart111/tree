@@ -723,9 +723,8 @@ object FundScanner {
         var growth: Double? = null
         var debtLabel: String? = null
         var debt: String? = null
-        var debt: String? = null
         var forwardYld: Double? = null
-: Pair<Double, String>? = null
+        var quality: Pair<Double, String>? = null
         try {
             val s = YF.summary(sym, "financialData,summaryDetail,assetProfile,incomeStatementHistory")
             val fd = s.optJSONObject("financialData")
