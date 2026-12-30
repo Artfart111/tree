@@ -1,32 +1,32 @@
-import json,numpy as np,yfinance as yf
-from multiprocessing import Pool
-from bx import feats
-from mx import machine,names
-from order import ordered,runs
-TEN=("AMZN","GOOGL","META","WMT","JNJ","AMD","XLV","VNQ","EWJ","KBANK.BK")
+import json,urllib.request,numpy as np,yfinance as yf
+from mx import ema,rsi,machine
+from order import ordered
+R=json.loads(urllib.request.urlopen("https://raw.githubusercontent.com/Artfart111/tree/fund-data/funds.json").read())["rows"]
 def fold(x):
     if (x.index[-1]-x.index[-2]).days<7:
         b=x.iloc[-1];x=x.iloc[:-1].copy();c=x.columns.get_loc
-        for k,f in (("Close",None),("Adj Close",None),("High",max),("Low",min)):x.iloc[-1,c(k)]=b[k] if f is None else f(x[k].iloc[-1],b[k])
+        for k,f in (("Close",None),("High",max),("Low",min)):x.iloc[-1,c(k)]=b[k] if f is None else f(x[k].iloc[-1],b[k])
     return x
-if __name__=="__main__":
-    J=[];DT={};U=list(dict.fromkeys(names+list(TEN)))
-    for i in range(0,len(U),40):
-        d=yf.download(U[i:i+40],period="max",interval="1wk",auto_adjust=False,group_by="ticker",progress=False)
-        for s in U[i:i+40]:
-            try:x=d[s].dropna(subset=["Close"]);x=x[x.index>="1998"]
-            except Exception:continue
-            if len(x)<260:continue
-            x=fold(x);J.append((s,*(x[k].to_numpy(float) for k in ("Open","High","Low","Close","Adj Close")),np.nan_to_num(x["Volume"].to_numpy(float)),x.index.year.to_numpy()));DT[s]=[int(t.timestamp()) for t in x.index]
-    with Pool(4) as p:G={r[0]:r[1:] for r in p.imap_unordered(feats,J,chunksize=2)}
-    bad=[];diff=[];now={1:0,2:0,3:0,4:0};cnt=[]
-    for a in J:
-        s=a[0];EM,b,F,la,pro=G[s];z=machine((50*EM[40]+15*F["rsiA"])/65,.2,6);w=[[DT[s][i]]+[float(a[q][i]) for q in(1,2,3,4)] for i in range(len(z))]
-        for r in w:
-            if r[3]<=0:r[3]=min(r[1],r[4])
-        y=ordered(z,w,la);r=[v[0] for v in runs(y)]
-        if any(q!=p%4+1 for p,q in zip(r,r[1:])):bad.append((s,r[-8:]))
-        if y[-1]!=z[-1]:diff.append((s,z[-1],y[-1]))
-        now[y[-1]]+=1;cnt.append((len(r)-1)/(len(z)/52))
-        if s in TEN:k=-700;print("DATA",json.dumps({"s":s,"w":[[q[0]]+[round(v,2) for v in q[1:]] for q in w[k:]],"z":z[k:],"la":[round(float(v),4) for v in la[k:]],"pro":pro,"now":{"EMA":round(100*float(EM[40][-1])),"RSI":round(100*float(F["rsiA"][-1])),"Vol":round(100*float(F["volA"][-1]))}},separators=(",",":")))
-    print("EX symbols",len(J),"out of order",len(bad),bad[:8],"| shown differs from live",len(diff),diff[:12],"| now",now,"| changes per year in band",round(float(np.mean(cnt)),2))
+def stage(x):
+    x=fold(x.dropna(subset=["Close"]))
+    if len(x)<200:return 0,0
+    C=x["Close"].to_numpy(float);L=x["Low"].to_numpy(float);L=np.where(L>0,L,C);H=np.maximum(x["High"].to_numpy(float),C);n=len(C)
+    pc=np.r_[C[0],C[:-1]];tr=np.clip(np.maximum(H-L,np.maximum(abs(H-pc),abs(L-pc)))/pc,0,1);cs=np.r_[0,np.cumsum(tr)];la=np.array([(cs[i+1]-cs[max(0,i-155)])/min(i+1,156) for i in range(n)])
+    s=ema(C,40);g=ema(C,200);r=rsi(C);sc=np.zeros(n);q=lambda v:max(-1,min(1,v))
+    for i in range(53,n):
+        m=max(la[i],.004)/.055;t=(20*q((C[i]/s[i]-1)/.15/m)+20*q((s[i]/s[i-13]-1)/.08/m)+10*q((0 if np.isnan(g[i]) else C[i]/g[i]-1)/.25/m))/50
+        w=r[max(30,i-260):i];o=q((r[i]-w.mean())/w.std()/1.5) if len(w)>=100 and w.std()>0 else 0;sc[i]=(50*t+15*o)/65
+    y=ordered(machine(sc,.2,6),[[0,0,H[i],L[i],C[i]] for i in range(n)],la);return y[-1],next((k for k in range(1,n) if y[-1-k]!=y[-1]),n)
+idx={r["sym"]:("^SET50.BK" if r["sym"]=="SET50" else r["sym"]) for r in R}
+U=sorted(set(idx.values())|{h["sym"] for r in R for h in r["holdings"]});S={}
+for i in range(0,len(U),40):
+    d=yf.download(U[i:i+40],period="max",interval="1wk",auto_adjust=False,group_by="ticker",progress=False)
+    for s in U[i:i+40]:
+        try:S[s]=stage(d[s])
+        except Exception as e:print("FL err",s,repr(e)[:80]);S[s]=(0,0)
+g=lambda v:None if v is None else round(v)
+A=[]
+for r in R:
+    A.append(("F",r["sym"],r.get("parent"),r["sector"],g(r["score"]),g(r["val"]),r["dca"],*S[idx[r["sym"]]]))
+    for h in r["holdings"]:A.append(("S",h["sym"],r["sym"],r["sector"],g(h["score"]),g(h["val"]),h["dca"],*S[h["sym"]]))
+for i in range(0,len(A),25):print("FLT",json.dumps(A[i:i+25],ensure_ascii=False))
