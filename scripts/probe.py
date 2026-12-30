@@ -1,7 +1,3 @@
-import yfinance as yf,json
-for iv,per in (("1wk","max"),("1d","5y")):
-    x=yf.Ticker("NEE").history(period=per,interval=iv,auto_adjust=False).dropna(subset=["Close"])
-    r=[[int(t.timestamp()),round(o,2),round(h,2),round(l,2),round(c,2),int(v)] for t,o,h,l,c,v in zip(x.index,x.Open,x.High,x.Low,x.Close,x.Volume)]
-    if iv=="1wk": r=r[-900:]
-    s=json.dumps(r,separators=(",",":"))
-    for i in range(0,len(s),4000): print("DAT",iv,i,s[i:i+4000])
+import yfinance as yf
+for s in "EWY EWT EWJ EWM EWU INDA XLB XLP COST ADVANC.BK KTB.BK GULF.BK BDMS.BK PTT.BK 1398.HK C6L.SI Z74.SI RELIANCE.NS B3SA3.SA GMEXICOB.MX FEMSAUBD.MX CFR.SW 005930.KS HSBA.L VYLR PCG BBDC4.SA VALE3.SA 1155.KL O".split():
+    h=yf.Ticker(s).history(period="3y",auto_adjust=False); d=h["Dividends"]; print("PAY",s,"price",round(float(h["Close"].dropna().iloc[-1]),2),[(str(t.date())[2:],round(float(v),3)) for t,v in d.items() if v>0][-14:],"cg",[(str(t.date())[2:],round(float(v),2)) for t,v in (h["Capital Gains"].items() if "Capital Gains" in h else []) if v>0][-3:])
