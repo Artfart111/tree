@@ -174,7 +174,9 @@ data class StockRow(
     /** The industry this stock is compared with and that industry's middle P/E; null when judged on its own past alone. */
     val peerPe: Double? = null, val peerGroup: String? = null,
     /** In its DCA zone now: a weekly candle on the weekly EMA200 (see DcaZone in Chart.kt). */
-    val dca: Boolean = false
+    val dca: Boolean = false,
+    /** Dividends paid over the latest 12 months / price; 0 = pays none. */
+    val yld: Double? = null
 )
 
 data class EtfRow(
@@ -219,7 +221,7 @@ object FundStore {
     fun weekly(c: Context): Boolean = prefs(c).getBoolean("weekly", true)
     fun setWeekly(c: Context, v: Boolean) { prefs(c).edit().putBoolean("weekly", v).apply() }
 
-    /** Scanner sections the user folded away (keys like "top3", "rank", "other", "div", "custom"). */
+    /** Scanner sections the user folded away (keys like "dca", "rank", "other", "div", "custom"). */
     fun folds(c: Context): Set<String> = prefs(c).getStringSet("folds", emptySet())?.toSet() ?: emptySet()
     fun setFolds(c: Context, v: Set<String>) { prefs(c).edit().putStringSet("folds", v).apply() }
 
@@ -263,7 +265,7 @@ object FundStore {
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
                         h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val"),
                         h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false),
-                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false)
+                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false), h.dN("yld")
                     )
                 }
                 EtfRow(
@@ -310,7 +312,7 @@ object FundStore {
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
                 j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
-                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
+                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("yld", h.yld); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -719,6 +721,7 @@ object FundScanner {
         var growth: Double? = null
         var debtLabel: String? = null
         var debt: String? = null
+        var yld: Double? = null
         var quality: Pair<Double, String>? = null
         try {
             val s = YF.summary(sym, "financialData,summaryDetail,assetProfile,incomeStatementHistory")
@@ -727,6 +730,7 @@ object FundScanner {
             target = fd.raw("targetMeanPrice")?.takeIf { it > 0 }
             if (price == null) price = fd.raw("currentPrice")
             pe = sd.raw("trailingPE") ?: sd.raw("forwardPE")
+            yld = sd.raw("trailingAnnualDividendYield") ?: sd.raw("dividendYield") ?: 0.0
             roe = fd.raw("returnOnEquity")
             val sector = s.optJSONObject("assetProfile")?.optString("sector").orEmpty()
             onSector(sector)
@@ -756,7 +760,7 @@ object FundScanner {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = zoneNow(sym))
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = zoneNow(sym), yld = yld)
     }
 
     private suspend fun zoneNow(sym: String): Boolean = try {
@@ -930,7 +934,7 @@ object FundScanner {
         } else {
             rows.flatMap { it.holdings }.firstOrNull { it.sym == p.sym && it.quality != null && it.price != null }?.let { h ->
                 EtfRow(
-                    p.sym, "หุ้น", p.name, h.price, null, h.emaDist, h.upside, h.pe, h.roe, null, null, null, emptyList(),
+                    p.sym, "หุ้น", p.name, h.price, null, h.emaDist, h.upside, h.pe, h.roe, h.yld, null, null, emptyList(),
                     if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else if (h.valScore == null) NO_VALUATION else null,
                     de = h.de, margin = h.margin, growth = h.growth, fund = h.fund, peRef = if (h.valScore == null) null else h.peerPe,
                     parent = CUSTOM_PARENT, emaDistW = h.emaDistW, dca = h.dca, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
@@ -960,7 +964,7 @@ object FundScanner {
             // Judge a stock against its own industry's fund, so a REIT is not measured with a tech yardstick.
             ref = SECTOR_FUND[sector]?.let { f -> rows.firstOrNull { it.sym == f }?.pe } ?: secRef
             EtfRow(
-                p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, null, null, null,
+                p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, st.yld, null, null,
                 emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else if (st.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else null,
                 de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW, dca = st.dca,
                 quality = st.quality, debtLabel = st.debtLabel, debt = st.debt
@@ -1288,7 +1292,7 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
                 Text(h.name, fontSize = 12.sp, color = F_MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (weakBargain(h.valuation(), h.fund)) Text("⚠ ถูกแต่" + qualityWord(h.fund), fontSize = 12.sp, color = F_ORANGE)
                 else Text(qualityWord(h.fund), fontSize = 12.sp, color = F_INK)
-                if (growth != null) Text("กำไรโต $growth", fontSize = 12.sp, color = F_INK)
+                Text((if (growth != null) "กำไรโต $growth · " else "") + divText(h.yld), fontSize = 12.sp, color = F_INK)
                 PowerBar(h.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
             }
             ScoreCol(h.scoreFor(weekly), h.valuation(), h.loss, weakBargain(h.valuation(), h.fund))
@@ -1372,6 +1376,33 @@ private fun SectionHead(title: String, hint: String, score: Double? = null) {
     PowerBar(score, Modifier.padding(bottom = 10.dp))
 }
 
+/** "ปันผล 3.1%": paid over the latest 12 months. */
+private fun divText(y: Double?): String = if (y == null) "ปันผล –" else if (y < 0.0005) "ไม่มีปันผล" else "ปันผล " + fPlain(y)
+
+/** One ETF, index or coin in a list. */
+@Composable
+private fun FundRow(r: EtfRow, rank: Int, weekly: Boolean, onOpen: () -> Unit) {
+    val macro = r.other || r.parent == DIV_PARENT
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+            .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
+        Column(Modifier.weight(1f)) {
+            NameRow(r.sector, r.dca)
+            Text(r.sym + " · " + (if (macro) fUsd(r.price) else r.alt), fontSize = 12.sp, color = F_MUTED)
+            if (!r.other && (!macro || r.fund != null)) Text(qualityWord(r.fund) + (if (macro) "" else " · P/E " + fNum(r.shownPe())), fontSize = 12.sp, color = F_INK)
+            Text(if (r.sym == BITCOIN) "ไม่มีปันผล" else divText(r.dyld ?: r.yld), fontSize = 12.sp, color = F_INK)
+            WarnLines(r.err, r.warn, r.oneMeasure())
+            PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
+        }
+        ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
+        ChartBtn(r.sym, r.sector)
+        Chevron()
+    }
+}
+
 @Composable
 private fun FundList(
     ctx: Context, scan: FundScan?, busy: Boolean, status: String?, weekly: Boolean, onWeekly: (Boolean) -> Unit,
@@ -1399,6 +1430,17 @@ private fun FundList(
     val rows = scan?.rows?.filter { !it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val divRows = scan?.rows?.filter { it.parent == DIV_PARENT && it.sym !in DIV_HIDDEN }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
     val others = scan?.rows?.filter { it.other && it.parent.isEmpty() }?.sortedByDescending { it.scoreFor(weekly) ?: -1.0 } ?: emptyList()
+    // Everything in its DCA zone now, each name once: funds first, then stocks, best score first.
+    val zoneFunds = remember(scan, weekly) {
+        scan?.rows.orEmpty().filter { it.dca && it.sym !in DIV_HIDDEN }.sortedBy { it.parent == CUSTOM_PARENT }.distinctBy { it.sym }
+            .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
+    }
+    val zoneStocks = remember(scan, weekly) {
+        val shown = zoneFunds.map { it.sym }.toSet()
+        scan?.rows.orEmpty().sortedBy { it.parent == CUSTOM_PARENT }.flatMap { it.holdings }.filter { it.dca && it.sym !in shown }.distinctBy { it.sym }
+            .sortedByDescending { it.scoreFor(weekly) ?: -1.0 }
+    }
+    var openStock by remember { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1447,98 +1489,32 @@ private fun FundList(
         }
         if (rows.isNotEmpty()) {
             item {
-                FoldHead("คะแนนรวมสูงสุด · ท็อป 3", minOf(3, rows.size), isOpen("top3")) { toggle("top3") }
-                if (isOpen("top3")) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rows.take(3).forEachIndexed { i, r ->
-                        Column(
-                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(F_CARD)
-                                .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(26.dp).clip(RoundedCornerShape(50)).background(F_BLUE), contentAlignment = Alignment.Center) {
-                                    Text("${i + 1}", color = Tone.onMain, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                                Spacer(Modifier.weight(1f))
-                                ChartBtn(r.sym, r.sector)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(r.sector, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_INK, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(fScore(r.scoreFor(weekly)), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = F_INK)
-                            PowerBar(r.scoreFor(weekly), Modifier.padding(vertical = 4.dp))
-                            ValueTag(r.valuation(), weak = weakBargain(r.valuation(), r.fund))
-                            if (r.dca) DcaZoneTag(Modifier.padding(top = 3.dp))
-                            Text(r.sym + " · " + r.alt + "  ›", fontSize = 12.sp, color = F_MUTED)
-                            Text(emaLabel(weekly, r.emaDistW != null) + " " + fPct(r.distFor(weekly)), fontSize = 11.sp, color = F_MUTED)
-                        }
-                    }
+                FoldHead("อยู่ใน DCA Zone ตอนนี้", zoneFunds.size + zoneStocks.size, isOpen("dca")) { toggle("dca") }
+                if (isOpen("dca") && zoneFunds.isEmpty()) Text("ยังไม่มี ETF ในโซน" + (if (zoneStocks.isEmpty()) " และยังไม่มีหุ้น" else ""), fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(bottom = 6.dp))
+            }
+            if (isOpen("dca")) {
+                items(zoneFunds, key = { "z_" + it.sym }) { r -> FundRow(r, zoneFunds.indexOf(r) + 1, weekly) { onOpen(r.sym) } }
+                items(zoneStocks, key = { "zs_" + it.sym }) { h ->
+                    StockCard(h, zoneFunds.size + zoneStocks.indexOf(h) + 1, weekly, null, openStock == h.sym) { openStock = if (openStock == h.sym) null else h.sym }
                 }
+            }
+            item {
                 FoldHead("อันดับทุกอุตสาหกรรม", rows.size, isOpen("rank")) { toggle("rank") }
             }
             items(if (isOpen("rank")) rows else emptyList(), key = { it.sym }) { r ->
-                val rank = rows.indexOf(r) + 1
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
-                    Column(Modifier.weight(1f)) {
-                        NameRow(r.sector, r.dca)
-                        Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                        Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
-                        WarnLines(r.err, r.warn, r.oneMeasure())
-                        PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
-                    }
-                    ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
-                    ChartBtn(r.sym, r.sector)
-                    Chevron()
-                }
+                FundRow(r, rows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
             }
         }
         if (others.isNotEmpty()) {
             item { FoldHead("บิตคอยน์ ทองคำ พันธบัตร", others.size, isOpen("other")) { toggle("other") } }
             items(if (isOpen("other")) others else emptyList(), key = { it.sym }) { r ->
-                val rank = others.indexOf(r) + 1
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
-                    Column(Modifier.weight(1f)) {
-                        NameRow(r.sector, r.dca)
-                        Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                        WarnLines(r.err, r.warn, r.oneMeasure())
-                        PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
-                    }
-                    ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
-                    ChartBtn(r.sym, r.sector)
-                    Chevron()
-                }
+                FundRow(r, others.indexOf(r) + 1, weekly) { onOpen(r.sym) }
             }
         }
         if (divRows.isNotEmpty()) {
             item { FoldHead("ปันผล & Income", divRows.size, isOpen("div")) { toggle("div") } }
             items(if (isOpen("div")) divRows else emptyList(), key = { it.sym }) { r ->
-                val rank = divRows.indexOf(r) + 1
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
-                    Column(Modifier.weight(1f)) {
-                        NameRow(r.sector, r.dca)
-                        Text(r.sym + " · " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
-                        Text("ปันผล " + fPlain(r.dyld ?: r.yld) + (if (r.fund != null) " · " + qualityWord(r.fund) else ""), fontSize = 12.sp, color = F_INK)
-                        WarnLines(r.err, r.warn, r.oneMeasure())
-                        PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
-                    }
-                    ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
-                    ChartBtn(r.sym, r.sector)
-                    Chevron()
-                }
+                FundRow(r, divRows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
             }
         }
         item {
@@ -1556,6 +1532,7 @@ private fun FundList(
                     NameRow(r.sector, r.dca)
                     Text(r.sym + " · " + r.alt + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
                     Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
+                    Text(divText(r.dyld ?: r.yld), fontSize = 12.sp, color = F_INK)
                     WarnLines(r.err, r.warn, r.oneMeasure())
                     PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
                 }
@@ -1576,6 +1553,7 @@ private val SCORE_HELP = listOf(
     "หลอดสี" to "ยาวและเขียว = ดี (60 ขึ้นไป) · เหลือง = กลาง · สั้นและแดง = แย่ (ต่ำกว่า 40)\nตัวที่ไม่มีหลอด = ไม่ใช้คิดคะแนน\nอัตราปันผล: เต็มหลอดที่ 15%",
     "ป้าย" to "ดูจากความถูกแพงอย่างเดียว เทียบอดีตของตัวเอง\nถูก = 60 ขึ้นไป · แพง = ต่ำกว่า 40\nถูก ⚠ = ราคาถูกแต่พื้นฐานอ่อน",
     "วงเขียว ○ = DCA Zone" to "แท่งสัปดาห์นี้หรือสัปดาห์ก่อนแตะเส้น EMA200 สัปดาห์ และราคายังห่างเส้นไม่เกิน 5%\nบอกจังหวะทยอยซื้อเท่านั้น ไม่ใช้คิดคะแนน แตะแล้วลงต่อก็มี",
+    "ปันผล" to "ที่จ่ายจริง 12 เดือนล่าสุด รวมปันผลพิเศษ ÷ ราคาวันนี้\nSET50 = เฉลี่ยจากหุ้น 15 ตัว",
     "กองทั่วไป" to "P/E ปีนี้ 40 · กำไรเฉลี่ย 5 ปี 40 · P/E ล่วงหน้า 20",
     "พลังงาน วัสดุ" to "P/E 40 · กำไรเฉลี่ย 5 ปี 60",
     "สาธารณูปโภค อสังหาฯ" to "P/E 30 · ปันผล 40 · ปันผลเทียบพันธบัตร 30",
@@ -1712,7 +1690,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                 if (more) {
                     Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
                     r.factors.filter { it.weight <= 0 }.forEach { FactorCard(it) }
-                    MetricRow({ Metric("อัตราผลตอบแทน", fPlain(r.yld), "ต่อปี (ถ้ามี)", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
+                    MetricRow({ Metric("อัตราปันผล", fPlain(r.yld), "จ่ายจริง 12 เดือนล่าสุด", it) }, { Metric("ค่าธรรมเนียม", fPlain(r.expense), "ต่อปี", it) })
                 }
             } else {
                 SectionHead("พื้นฐานงบการเงิน", "คะแนน " + fScore(r.fund) + "/100", r.fund)
@@ -1727,7 +1705,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                     { Metric("กำไรโตต่อปี", fPct(r.growthMed), "ราว 8 ปี ไม่นับปีที่พุ่งผิดปกติ", it, Bar.growth(r.growthMed)) },
                     { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it, Bar.held(r.upShare)) }
                 )
-                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it, Bar.roe(r.roe)) }, { Metric("อัตราปันผล", fPlain(r.yld), "ต่อปี · หลอดเต็มที่ 15%", it, Bar.dividend(r.yld)) })
+                MetricRow({ Metric("ROE", fPlain(r.roe), "กำไรต่อเงินของผู้ถือหุ้น · ดีถ้า 15% ขึ้นไป", it, Bar.roe(r.roe)) }, { Metric("อัตราปันผล", fPlain(r.dyld ?: r.yld), (if (r.sym == "SET50") "เฉลี่ยจากหุ้น 15 ตัว" else "จ่ายจริง 12 เดือนล่าสุด") + " · หลอดเต็มที่ 15%", it, Bar.dividend(r.dyld ?: r.yld)) })
                 AppButton({ more = !more }) { Text(if (more) "ซ่อน ▴" else "ดูเพิ่มเติม ▾") }
                 if (more) {
                     Text("ดูประกอบ ไม่คิดคะแนน", fontSize = 12.sp, color = F_MUTED, modifier = Modifier.padding(vertical = 8.dp))
@@ -1766,24 +1744,7 @@ private fun CountryList(parent: EtfRow, countries: List<EtfRow>, weekly: Boolean
             SectionHead(if (reg == "พัฒนาแล้ว") "ประเทศพัฒนาแล้ว" else "ตลาดเกิดใหม่", "")
         }
         items(rows, key = { it.sym }) { r ->
-            val rank = rows.indexOf(r) + 1
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
-                    .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).clickable { onOpen(r.sym) }.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("$rank", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.width(26.dp))
-                Column(Modifier.weight(1f)) {
-                    NameRow(r.sector, r.dca)
-                    Text(r.sym + " · " + r.alt, fontSize = 12.sp, color = F_MUTED)
-                    Text(qualityWord(r.fund) + " · P/E " + fNum(r.shownPe()), fontSize = 12.sp, color = F_INK)
-                    WarnLines(r.err, r.warn, r.oneMeasure())
-                    PowerBar(r.scoreFor(weekly), Modifier.padding(top = 6.dp, end = 12.dp))
-                }
-                ScoreCol(r.scoreFor(weekly), r.valuation(), weak = weakBargain(r.valuation(), r.fund))
-                ChartBtn(r.sym, r.sector)
-                Chevron()
-            }
+            FundRow(r, rows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
         }
         }
     }

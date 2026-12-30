@@ -132,4 +132,12 @@ assert fs.dca_zone(flat_w + [(104, 101.5, 103)])                              # 
 assert not fs.dca_zone(flat_w + [(104, 101.5, 103)] * 2)                      # two weeks clear of it
 assert not fs.dca_zone(flat_w + [(110, 99, 109)])                             # touched, but already 9% away
 assert not fs.dca_zone(flat_w + [(100, 85, 86)])                              # fell through it
+# Dividends of the latest 12 months: a date that moves a few days must not add or lose a payment
+D = 86400
+q4 = [(1000 * D - k * 91 * D, 1.0) for k in range(7)][::-1]
+assert fs.paid_yield(q4, 100, 1001 * D) == fs.paid_yield(q4, 100, 1085 * D) == 0.04
+assert fs.paid_yield([(1000 * D - 364 * D, 1.0)] + q4[-4:], 100, 1000.5 * D) == 0.04
+assert fs.paid_yield([(700 * D, 3.0)], 100, 1000 * D) == 0.03                # once a year
+assert fs.paid_yield([(500 * D, 3.0)], 100, 1000 * D) == 0.0                 # stopped paying
+assert fs.paid_yield([], 100, 1000 * D) == 0.0 and fs.paid_yield([], None, 0) is None
 print("all valuation tests passed")

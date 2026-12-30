@@ -144,12 +144,31 @@ def div_score(r):
     return sum(parts) / len(parts) * 100 if parts else None
 
 
+_PAID = {}  # symbol -> [(epoch seconds, dividend)], kept from the daily price request
+
+
+def paid_yield(paid, price, now):
+    """Dividends really paid over the latest 12 months / price; 0.0 when none were paid.
+
+    Counted back 350 days from the latest payment, so a payment date that moves a few days between years
+    does not make it five quarters (or three).
+    """
+    if not price:
+        return None
+    paid = [p for p in paid if p[0] <= now]
+    if not paid or now - paid[-1][0] > 380 * 86400:
+        return 0.0
+    return sum(v for t, v in paid if paid[-1][0] - t < 350 * 86400) / price
+
+
 def history(sym, period="2y", interval="1d"):
     """[(epoch seconds, close)], oldest first."""
     for attempt in range(3):
         try:
-            h = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=False)["Close"]
-            c = [(t.timestamp(), num(v)) for t, v in h.items()]
+            h = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=False)
+            if interval == "1d" and "Dividends" in h:
+                _PAID[sym] = [(t.timestamp(), float(v)) for t, v in h["Dividends"].items() if v > 0]
+            c = [(t.timestamp(), num(v)) for t, v in h["Close"].items()]
             c = [x for x in c if x[1] is not None]
             if c:
                 return c
@@ -300,7 +319,8 @@ def fetch_stock(sym):
             "group": SECTOR_FUND.get(i.get("sector")) if i.get("country") == "United States" else None,
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
-            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, "dca": in_dca_zone(sym)}
+            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, "dca": in_dca_zone(sym),
+            "yld": paid_yield(_PAID[sym], price, time.time()) if sym in _PAID else None}
 
 
 def statements(sym, industry):
@@ -474,13 +494,15 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     dist_w = price / ema_w - 1 if ema_w else None
     old = [v for t, v in wpx if t <= time.time() - 365 * 86400]
     i = info(idx)
-    yld = num(i.get("yield"))
+    yld = paid_yield(_PAID[idx], price, time.time()) if idx in _PAID and sym != "SET50" else None
     exp = num(i.get("netExpenseRatio"))
     exp = exp / 100 if exp is not None else None
     holdings, whole = [], (None, None, None)
     if sym == "SET50":
         for s_ in SET50_STOCKS:
             holdings.append(stock(s_, s_.replace(".BK", ""), 0.0))
+        ys = [h["yld"] for h in holdings if h["yld"] is not None]
+        yld = sum(ys) / len(ys) if ys else None  # an index pays nothing itself: plain average of its 15 stocks
     elif not other and not kind.startswith("proxy:"):
         try:
             fd = yf.Ticker(sym).funds_data
