@@ -1,6 +1,9 @@
 package app.portfoliotree
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import android.net.Uri
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
@@ -29,11 +32,37 @@ object ShotReader {
         try {
             val out = LinkedHashMap<String, Boolean>()
             for (p in pictures) {
-                val image = InputImage.fromFilePath(c, p)
-                val lines = Tasks.await(reader.process(image)).textBlocks.flatMap { it.lines }.mapNotNull { l ->
-                    l.boundingBox?.let { Line(l.text.trim(), it.left, it.top, it.bottom) }
+                val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                c.contentResolver.openInputStream(p)?.use { BitmapFactory.decodeStream(it, null, size) }
+                val w = size.outWidth
+                val h = size.outHeight
+                val lines = ArrayList<Line>()
+                fun read(image: InputImage, from: Int, to: Int, last: Boolean) {
+                    for (l in Tasks.await(reader.process(image)).textBlocks.flatMap { it.lines }) {
+                        val box = l.boundingBox ?: continue
+                        // text cut in half at an edge is whole in the next piece
+                        if ((from > 0 && box.top < 4) || (!last && box.bottom > to - from - 4)) continue
+                        lines.add(Line(l.text.trim(), box.left, box.top + from, box.bottom + from))
+                    }
                 }
-                for (f in symbols(lines, image.width)) out[f.sym] = f.sure || out[f.sym] == true
+                var width = w
+                if (w > 0 && h > w * 3) {
+                    // a long scrolled screenshot is read in pieces, or its text would be shrunk until unreadable
+                    val region = c.contentResolver.openInputStream(p)!!.use { @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(it, false)!! }
+                    var top = 0
+                    while (top < h) {
+                        val end = minOf(h, top + w * 2)
+                        read(InputImage.fromBitmap(region.decodeRegion(Rect(0, top, w, end), null), 0), top, end, end == h)
+                        if (end == h) break
+                        top = end - w / 5
+                    }
+                    region.recycle()
+                } else {
+                    val image = InputImage.fromFilePath(c, p)
+                    width = image.width
+                    read(image, 0, image.height, true)
+                }
+                for (f in symbols(lines, width)) out[f.sym] = f.sure || out[f.sym] == true
             }
             return out.map { Found(it.key, it.value) }
         } finally { reader.close() }
