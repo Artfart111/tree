@@ -147,18 +147,26 @@ def div_score(r):
 _PAID = {}  # symbol -> [(epoch seconds, dividend)], kept from the daily price request
 
 
-def paid_yield(paid, price, now):
-    """Dividends really paid over the latest 12 months / price; 0.0 when none were paid.
+def last_year(paid, now):
+    """Payments of the latest 12 months. Dates move a few days between years, so allow 15 days more,
+    but never a payment 350 days or more before the latest one: that is last year's of the same kind."""
+    got = [p for p in paid if now - 380 * 86400 < p[0] <= now]
+    return [v for t, v in got if got[-1][0] - t < 350 * 86400]
 
-    Counted back 350 days from the latest payment, so a payment date that moves a few days between years
-    does not make it five quarters (or three).
-    """
-    if not price:
-        return None
-    paid = [p for p in paid if p[0] <= now]
-    if not paid or now - paid[-1][0] > 380 * 86400:
-        return 0.0
-    return sum(v for t, v in paid if paid[-1][0] - t < 350 * 86400) / price
+
+def paid_yield(paid, price, now):
+    """Dividends really paid over the latest 12 months / price; 0.0 when none were paid."""
+    return sum(last_year(paid, now)) / price if price else None
+
+
+def one_off(paid, now):
+    """True when one unusually large payment more than doubled the year's dividends, so the yield will not last."""
+    this, before = last_year(paid, now), last_year(paid, now - 365 * 86400)
+    if not this or not before or sum(this) <= 2 * sum(before):
+        return False
+    rest = [v for _, v in paid]
+    rest.remove(max(this))
+    return max(this) > 2.5 * median(rest)
 
 
 def history(sym, period="2y", interval="1d"):
@@ -320,7 +328,7 @@ def fetch_stock(sym):
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
             "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, "dca": in_dca_zone(sym),
-            "yld": paid_yield(_PAID[sym], price, time.time()) if sym in _PAID else None}
+            "yld": paid_yield(_PAID[sym], price, time.time()) if sym in _PAID else None, "yldOnce": one_off(_PAID.get(sym, []), time.time())}
 
 
 def statements(sym, industry):
@@ -531,7 +539,7 @@ def etf(sym, alt, sector, other=False, intl=False, parent="", kind="", tnx=()):
     return {
         "sym": sym, "alt": alt, "sector": sector, "price": price, "ema": e, "emaDist": dist,
         "upside": weighted(holdings, "upside"), "pe": whole[0] or pe_agg(holdings), "pb": whole[1], "pcf": whole[2], "val": val, "valParts": parts, "warn": warn, "roe": weighted(holdings, "roe"),
-        "yld": yld, "expense": exp, "score": None, "holdings": holdings,
+        "yld": yld, "yldOnce": sym != "SET50" and one_off(_PAID.get(idx, []), time.time()), "expense": exp, "score": None, "holdings": holdings,
         "err": NO_DATA if val is None and not other and not kind.startswith("proxy:") else None,
         "other": other, "de": weighted(holdings, "de"), "margin": weighted(holdings, "margin"),
         "growth": weighted(holdings, "growth"), "fund": fund,
