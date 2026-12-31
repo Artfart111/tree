@@ -1610,6 +1610,16 @@ private fun FundList(
     var update by remember { mutableStateOf<AppUpdate.Release?>(null) }
     LaunchedEffect(Unit) { update = AppUpdate.newer(ctx) }
     val customRows = scan?.rows?.filter { it.parent == CUSTOM_PARENT } ?: emptyList()
+    var market by remember { mutableStateOf<MarketScan?>(null) }
+    var marketView by remember { mutableStateOf(1) } // Stage 1–4, or 0 for the DCA Zone
+    var marketNote by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf<String?>(null) }
+    val marketScope = rememberCoroutineScope()
+    LaunchedEffect(busy) {
+        if (market == null) market = withContext(Dispatchers.IO) { MarketStore.load(ctx) }
+        if (!busy) withContext(Dispatchers.IO) { MarketStore.fetch(ctx) }?.let { market = it }
+    }
+    val marketRows = remember(market, marketView) { market?.rows.orEmpty().filter { if (marketView == 0) it.dca else it.stage == marketView } }
     var removing by remember { mutableStateOf<EtfRow?>(null) }
     removing?.let { r ->
         ConfirmDialog("เอา ${r.sym} ออก?", "เพิ่มกลับได้ภายหลัง", "เอาออก", danger = true, onClose = { removing = null }) {
@@ -1734,6 +1744,41 @@ private fun FundList(
                 FundRow(r, divRows.indexOf(r) + 1, weekly) { onOpen(r.sym) }
             }
         }
+        market?.takeIf { !filter.on }?.let { m ->
+            item(key = "market") {
+                FoldHead("ETF ทั้งตลาด US", m.rows.size, isOpen("market")) { toggle("market") }
+                if (isOpen("market")) Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (1..4).forEach { n -> ChartChip("Stage $n", marketView == n) { marketView = n } }
+                    }
+                    ChartChip("DCA Zone", marketView == 0) { marketView = 0 }
+                    Text(if (marketRows.isEmpty()) "ตอนนี้ไม่มีกองในกลุ่มนี้" else "${marketRows.size} กอง · ซื้อขายมากสุดขึ้นก่อน", fontSize = 12.sp, color = F_MUTED)
+                    marketNote?.let { Text(it, fontSize = 12.sp, color = F_ORANGE) }
+                }
+            }
+            items(if (isOpen("market")) marketRows else emptyList(), key = { "m_" + it.sym }) { r ->
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD)
+                        .border(1.dp, TAP_EDGE, RoundedCornerShape(14.dp)).padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        NameRow(r.name, r.stage, r.dca)
+                        Text(r.sym + " · ราคา " + fUsd(r.price), fontSize = 12.sp, color = F_MUTED)
+                    }
+                    ChartBtn(r.sym, r.name)
+                    val has = customRows.any { it.sym == r.sym }
+                    AppButton(onClick = {
+                        adding = r.sym
+                        marketScope.launch {
+                            marketNote = FundScanner.addCustom(ctx, CustomPick(r.sym, r.name, true))
+                            adding = null
+                            onCustomChanged()
+                        }
+                    }, enabled = !has && adding == null, compact = true) { Text(if (has) "✓" else if (adding == r.sym) "…" else "+") }
+                }
+            }
+        }
         item {
             Text("ไม่ใช่คำแนะนำการลงทุน", fontSize = 11.sp, color = F_MUTED, modifier = Modifier.padding(top = 10.dp))
         }
@@ -1759,6 +1804,7 @@ private val SCORE_HELP = listOf(
     "สวิตช์ EMA200" to "เปิด = รายสัปดาห์ เหมาะกับถือยาว · ปิด = รายวัน\nตัวที่ข้อมูลรายสัปดาห์ไม่พอใช้รายวันแทน",
     "GPIQ และ IAUI" to "ใช้ความถูกแพงของ QQQ และทองคำ",
     "+ จากภาพ" to "แคปหน้าพอร์ตแล้วเลือกรูป แอปอ่านเฉพาะชื่อหุ้น ไม่เก็บยอดเงิน\nอ่านในเครื่อง ไม่ส่งรูปออกไปไหน",
+    "ETF ทั้งตลาด US" to "ประวัติ 4 ปีขึ้นไป ซื้อขายเกิน 5 ล้านดอลลาร์ต่อวัน\nไม่รวมกองทวีคูณ กองผกผัน และกองพักเงินที่ราคาแทบไม่ขยับ\nไม่มีคะแนน กด + แล้วจะเห็นคะแนนในรายการที่เลือกเอง",
     "ตัวที่เลือกเอง" to "ถ้าอยู่ในหน้าหลักใช้คะแนนเดียวกัน ถ้าไม่อยู่เป็นค่าประมาณ",
     "ข้อควรรู้" to "คะแนนบอกว่าถูกหรือแพงเทียบอดีต ไม่ได้ทำนายว่าราคาจะขึ้น โดยเฉพาะหุ้นรายตัว",
     "ข้อมูล" to "Yahoo Finance · กระทรวงการคลังสหรัฐฯ · BLS · Coin Metrics อัปเดตทุก 12 ชั่วโมง อาจล่าช้าหรือไม่ครบ"
