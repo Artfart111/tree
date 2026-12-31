@@ -17,7 +17,7 @@ from fund_scan import dca_zone
 
 LIST_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
 MIN_TRADED = 5e6    # dollars a day, average of 13 weeks
-MIN_SWING = 0.025   # yearly volatility; below it is a place to park cash, where a Stage means nothing
+MIN_SWING = 0.03   # yearly volatility; below it is a place to park cash, where a Stage means nothing
 GEARED = re.compile(r"\b[-+]?[1-4](\.\d+)?[xX]\b|Ultra(?!.?Short.?(Term|Duration|Maturity|Bond|Income))|Leverag|Inverse|Bear|\bShort\b(?!.*(Term|Duration|Maturity))")
 
 
