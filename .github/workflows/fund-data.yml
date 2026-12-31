@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['scripts/fund_scan.py', 'scripts/valuation.py', 'scripts/stage.py', 'scripts/quality.py', 'scripts/track.py']
+    paths: ['scripts/fund_scan.py', 'scripts/market_scan.py', 'scripts/valuation.py', 'scripts/stage.py', 'scripts/quality.py', 'scripts/track.py']
 
 permissions:
   contents: write
@@ -30,6 +30,14 @@ jobs:
       - name: Scan funds
         run: python scripts/fund_scan.py
 
+      # Stage of the whole US ETF market. When it fails, the last good list is published again.
+      - name: Scan the ETF market
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          curl -sfL "https://raw.githubusercontent.com/${{ github.repository }}/fund-data/market.json" -o market.json || rm -f market.json
+          python scripts/market_scan.py
+
       # Own branch with ordinary commits, never force-pushed: this record cannot be made again later.
       - name: Record this month's scores
         continue-on-error: true
@@ -50,10 +58,10 @@ jobs:
 
       - name: Publish to the fund-data branch
         run: |
-          mkdir out && mv funds.json out/ && cd out
+          mkdir out && mv funds.json out/ && { [ ! -s market.json ] || mv market.json out/; } && cd out
           git init -q -b fund-data
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add funds.json
+          git add .
           git commit -qm "Fund data $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" fund-data
