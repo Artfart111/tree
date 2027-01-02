@@ -26,6 +26,11 @@ def yearly_eps(eps, years=9):
     return out[::-1]
 
 
+def profit_years(eps_years, nets):
+    """The yearly profits the record is judged on, oldest first, short enough to store; the app draws them as bars."""
+    return [float(f"{x:.4g}") for x in (eps_years if len(eps_years) >= len(nets) else nets)]
+
+
 def changes(v):
     """Yearly growth; from a loss, improving counts as +100% and worsening as -100%."""
     return [max(-1.0, b / a - 1) if a > 0 else (1.0 if b > a else -1.0) for a, b in zip(v, v[1:])]

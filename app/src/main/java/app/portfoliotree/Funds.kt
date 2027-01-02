@@ -194,7 +194,9 @@ data class StockRow(
     /** One unusually large payment made up most of it. */
     val yldOnce: Boolean = false,
     /** 1 base, 2 rising, 3 topping, 4 falling, 0 unknown (see Stages in Stage.kt). */
-    val stage: Int = 0
+    val stage: Int = 0,
+    /** Yearly profits, oldest first: per share for about 9 years from the cloud, or the last 4 yearly statements. */
+    val profits: List<Double> = emptyList()
 )
 
 data class EtfRow(
@@ -217,7 +219,9 @@ data class EtfRow(
     val warn: String? = null,
     /** Median yearly profit growth, share of years profit held or rose, and the debt yardstick most holdings use. */
     val growthMed: Double? = null, val upShare: Double? = null, val debtLabel: String? = null, val debt: String? = null,
-    val quality: String? = null
+    val quality: String? = null,
+    /** Yearly profits of a single stock the user picked (see StockRow.profits). */
+    val profits: List<Double> = emptyList()
 )
 
 data class FundScan(val rows: List<EtfRow>, val at: Long)
@@ -227,6 +231,7 @@ internal fun FundScan?.needsRefresh(): Boolean =
 
 private fun JSONObject.putN(k: String, v: Any?) { put(k, v ?: JSONObject.NULL) }
 private fun JSONObject.dN(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
+private fun JSONObject.list(k: String): List<Double> = optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optDouble(it) }.filter { !it.isNaN() } } ?: emptyList()
 private fun JSONObject.sN(k: String): String? = if (!has(k) || isNull(k)) null else optString(k)
 
 /** What the list shows. Nothing chosen in a group means all of it; the groups must all match. */
@@ -353,7 +358,7 @@ object FundStore {
                         h.dN("price"), h.dN("target"), h.dN("upside"), h.dN("emaDist"), h.dN("pe"), h.dN("roe"), h.dN("score"),
                         h.dN("de"), h.dN("margin"), h.dN("growth"), h.dN("fund"), h.dN("emaDistW"), h.dN("val"),
                         h.sN("quality"), h.sN("debtLabel"), h.sN("debt"), h.optBoolean("loss", false),
-                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false), h.dN("yld"), h.optBoolean("yldOnce", false), h.optInt("stage", 0)
+                        h.dN("peerPe"), h.sN("peerGroup"), h.optBoolean("dca", false), h.dN("yld"), h.optBoolean("yldOnce", false), h.optInt("stage", 0), h.list("profits")
                     )
                 }
                 EtfRow(
@@ -367,7 +372,7 @@ object FundStore {
                     r.optString("parent", ""),
                     r.dN("emaW"), r.dN("emaDistW"), r.optBoolean("dca", false), r.optBoolean("yldOnce", false), r.optInt("stage", 0), r.dN("dyld"), r.dN("dgrow"), r.dN("dyears"),
                     r.dN("val"), factorsOf(r.optJSONArray("valParts")), r.sN("warn"),
-                    r.dN("growthMed"), r.dN("upShare"), r.sN("debtLabel"), r.sN("debt"), r.sN("quality")
+                    r.dN("growthMed"), r.dN("upShare"), r.sN("debtLabel"), r.sN("debt"), r.sN("quality"), r.list("profits")
                 )
             }
             val current = rows.filterNot { it.sym == RETIRED_INDONESIA_FUND || it.sym == RETIRED_THAILAND_FUND }
@@ -388,7 +393,7 @@ object FundStore {
             o.putN("de", r.de); o.putN("margin", r.margin); o.putN("growth", r.growth); o.putN("fund", r.fund); o.putN("peRef", r.peRef)
             o.put("factors", toJson(r.factors))
             o.putN("val", r.valScore); o.put("valParts", toJson(r.valParts)); o.putN("warn", r.warn)
-            o.putN("growthMed", r.growthMed); o.putN("upShare", r.upShare); o.putN("debtLabel", r.debtLabel); o.putN("debt", r.debt); o.putN("quality", r.quality)
+            o.putN("growthMed", r.growthMed); o.putN("upShare", r.upShare); o.putN("debtLabel", r.debtLabel); o.putN("debt", r.debt); o.putN("quality", r.quality); o.put("profits", JSONArray(r.profits))
             o.put("intl", r.intl)
             o.put("parent", r.parent)
             o.putN("emaW", r.emaW); o.putN("emaDistW", r.emaDistW); o.put("dca", r.dca); o.put("yldOnce", r.yldOnce); o.put("stage", r.stage)
@@ -400,7 +405,7 @@ object FundStore {
                 j.putN("price", h.price); j.putN("target", h.target); j.putN("upside", h.upside)
                 j.putN("emaDist", h.emaDist); j.putN("pe", h.pe); j.putN("roe", h.roe); j.putN("score", h.score)
                 j.putN("de", h.de); j.putN("margin", h.margin); j.putN("growth", h.growth); j.putN("fund", h.fund); j.putN("emaDistW", h.emaDistW); j.putN("val", h.valScore)
-                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("yld", h.yld); j.put("yldOnce", h.yldOnce); j.put("stage", h.stage); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
+                j.put("loss", h.loss); j.put("dca", h.dca); j.putN("yld", h.yld); j.put("yldOnce", h.yldOnce); j.put("stage", h.stage); j.putN("peerPe", h.peerPe); j.putN("peerGroup", h.peerGroup); j.putN("quality", h.quality); j.put("profits", JSONArray(h.profits)); j.putN("debtLabel", h.debtLabel); j.putN("debt", h.debt)
                 ha.put(j)
             }
             o.put("holdings", ha)
@@ -811,6 +816,7 @@ object FundScanner {
         var debt: String? = null
         var forwardYld: Double? = null
         var quality: Pair<Double, String>? = null
+        var profits = emptyList<Double>()
         try {
             val s = YF.summary(sym, "financialData,summaryDetail,assetProfile,incomeStatementHistory")
             val fd = s.optJSONObject("financialData")
@@ -844,13 +850,14 @@ object FundScanner {
             growth = fd.raw("earningsGrowth")
             val years = s.optJSONObject("incomeStatementHistory")?.optJSONArray("incomeStatementHistory")
             val list = (0 until (years?.length() ?: 0)).mapNotNull { years?.optJSONObject(it) }.reversed().filter { it.raw("netIncome") != null }
-            quality = FundScore.quality(list.map { it.raw("netIncome") ?: 0.0 }, list.map { it.raw("totalRevenue") }, margin, roe, debtScore)
+            profits = list.map { it.raw("netIncome") ?: 0.0 }
+            quality = FundScore.quality(profits, list.map { it.raw("totalRevenue") }, margin, roe, debtScore)
         } catch (e: CancellationException) { throw e } catch (e: Exception) { }
         delay(PAUSE)
         val (yld, once) = paidYield(sym, price, forwardYld)
         val marks = marksNow(sym)
         val up = if (target != null && price != null && price > 0) target / price - 1 else null
-        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = marks.first, yld = yld, yldOnce = once, stage = marks.second)
+        return StockRow(sym, name, weight, price, target, up, dist, pe, roe, null, de, margin, growth, quality?.first, distW, null, quality?.second, debtLabel, debt, (margin ?: 0.0) < 0, dca = marks.first, yld = yld, yldOnce = once, stage = marks.second, profits = profits)
     }
 
     /** Dividends paid over 12 months / price, and whether one large payment made up most of it (same rules as fund_scan.py).
@@ -1056,7 +1063,7 @@ object FundScanner {
                     p.sym, "หุ้น", p.name, h.price, null, h.emaDist, h.upside, h.pe, h.roe, h.yld, null, null, emptyList(),
                     if (h.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else if (h.valScore == null) NO_VALUATION else null,
                     de = h.de, margin = h.margin, growth = h.growth, fund = h.fund, peRef = if (h.valScore == null) null else h.peerPe,
-                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, dca = h.dca, stage = h.stage, yldOnce = h.yldOnce, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt
+                    parent = CUSTOM_PARENT, emaDistW = h.emaDistW, dca = h.dca, stage = h.stage, yldOnce = h.yldOnce, valScore = h.valScore, quality = h.quality, debtLabel = h.debtLabel, debt = h.debt, profits = h.profits
                 )
             }
         }
@@ -1086,7 +1093,7 @@ object FundScanner {
                 p.sym, "หุ้น", p.name, st.price, null, st.emaDist, st.upside, st.pe, st.roe, st.yld, null, null,
                 emptyList(), if (st.price == null) "ดึงข้อมูลไม่สำเร็จ" else if (st.loss) "ปีล่าสุดขาดทุน จึงบอกถูกแพงไม่ได้" else null,
                 de = st.de, margin = st.margin, growth = st.growth, fund = st.fund, parent = CUSTOM_PARENT, emaDistW = st.emaDistW, dca = st.dca, stage = st.stage, yldOnce = st.yldOnce,
-                quality = st.quality, debtLabel = st.debtLabel, debt = st.debt
+                quality = st.quality, debtLabel = st.debtLabel, debt = st.debt, profits = st.profits
             )
         }
         return row.copy(peRef = ref).let { it.copy(score = it.scoreFor(false)) }
@@ -1196,7 +1203,7 @@ object FundScanner {
                     holdings = row.holdings.map { h ->
                         val o = oldStock[h.sym]
                         if (o == null) h else h.copy(
-                            valScore = o.valScore, fund = o.fund ?: h.fund, quality = o.quality ?: h.quality,
+                            valScore = o.valScore, fund = o.fund ?: h.fund, quality = o.quality ?: h.quality, profits = o.profits.ifEmpty { h.profits },
                             debtLabel = o.debtLabel ?: h.debtLabel, debt = o.debt ?: h.debt,
                             loss = o.loss, peerPe = o.peerPe, peerGroup = o.peerGroup, pe = if (o.loss) null else o.pe ?: h.pe
                         )
@@ -1346,7 +1353,7 @@ private fun ScoreCol(score: Double?, value: Double?, loss: Boolean = false, weak
 }
 
 /** Marks a number whose meaning opens when tapped. */
-private fun tapLabel(label: String, open: Boolean) = label + if (open) "  ▴" else "  ⓘ"
+internal fun tapLabel(label: String, open: Boolean) = label + if (open) "  ▴" else "  ⓘ"
 
 @Composable
 private fun Chevron() = Text("›", fontSize = 20.sp, color = F_MUTED, modifier = Modifier.padding(start = 8.dp))
@@ -1459,9 +1466,9 @@ private fun StockCard(h: StockRow, rank: Int, weekly: Boolean, peRef: Double?, o
             }, h.valuation())
             ExplainRow("ห่างจากเส้นระยะยาว", h.distFor(weekly)?.let { fPct(it) }, emaLabel(weekly, h.emaDistW != null) + " · ยิ่งบวกมาก ราคายิ่งวิ่งไปไกล" + (if (h.dca) "\nวงเขียว = อยู่ใน DCA Zone" else ""), FundScore.emaScore(h.distFor(weekly), weekly && h.emaDistW != null))
             Text("กำไร", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
-            ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ", Bar.held(Bar.share(qualityPart(h.quality, "กำไรไม่ลด"))))
+            if (h.profits.size >= 2) ProfitChart(h.profits) else ExplainRow("ปีที่กำไรไม่ลด", qualityPart(h.quality, "กำไรไม่ลด"), "ยิ่งครบทุกปียิ่งสม่ำเสมอ", Bar.held(Bar.share(qualityPart(h.quality, "กำไรไม่ลด"))))
             ExplainRow("กำไรโตต่อปี", growth?.removeSuffix("/ปี"), "ระยะยาว ไม่พึ่งปีล่าสุด", Bar.growth(Bar.percent(growth)))
-            ExplainRow("ปีที่แย่ที่สุด", qualityPart(h.quality, "แย่สุด"), "กำไรเปลี่ยนไปกี่ % ในปีนั้น", Bar.worst(Bar.percent(qualityPart(h.quality, "แย่สุด"))))
+            if (h.profits.size < 2) ExplainRow("ปีที่แย่ที่สุด", qualityPart(h.quality, "แย่สุด"), "กำไรเปลี่ยนไปกี่ % ในปีนั้น", Bar.worst(Bar.percent(qualityPart(h.quality, "แย่สุด"))))
             ExplainRow("กำไรสุทธิ", h.margin?.let { fPlain(it) }, "รายได้ 100 บาท เหลือเป็นกำไรกี่บาท", Bar.margin(h.margin))
             Text("ความแข็งแรง", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = F_MUTED, modifier = Modifier.padding(top = 8.dp))
             ExplainRow(h.debtLabel ?: "หนี้/ทุน", h.debt ?: h.de?.let { String.format(Locale.US, "%.2f เท่า", it) } ?: "ไม่มีข้อมูล", debtMeaning(h.debtLabel), Bar.debt(h.debtLabel, h.debt, h.de))
@@ -1800,6 +1807,7 @@ private val SCORE_HELP = listOf(
     "ต่างประเทศ กองปันผล" to "P/E 50 · ปันผล 50\nแต่ละประเทศใช้ ETF ตัวแทนของประเทศนั้น",
     "หุ้นรายตัว" to "เทียบอดีตตัวเอง 70 · เทียบกลุ่มเดียวกัน 30\nหุ้นต่างประเทศเทียบอดีตตัวเองอย่างเดียว",
     "บิตคอยน์ ทอง พันธบัตร" to "บิตคอยน์: ราคาเทียบเส้น 200 สัปดาห์\nทอง: ราคาหลังหักเงินเฟ้อ มองระยะ 10 ปี\nพันธบัตร: ดอกเบี้ยหลังหักเงินเฟ้อ\nคะแนนกลุ่มนี้ดึงเข้าหา 50 ครึ่งหนึ่ง เพราะทำนายได้ไม่แน่นอน",
+    "กราฟกำไรรายปี" to "มีในหุ้นรายตัว บอกทิศทาง ไม่ใช้คิดคะแนน\n⚠ อาจใกล้พีค = กำไรล่าสุดเกิน 1.8 เท่าของค่าเฉลี่ย 4 ปีก่อนหน้า\nหุ้นที่เลือกเองนอกหน้าหลักมีงบราว 4 ปี",
     "พื้นฐาน" to "กำไรสม่ำเสมอ 35 · โตต่อเนื่อง 25 · อัตรากำไร 20 · ROE 10 · หนี้ 10",
     "สวิตช์ EMA200" to "เปิด = รายสัปดาห์ เหมาะกับถือยาว · ปิด = รายวัน\nตัวที่ข้อมูลรายสัปดาห์ไม่พอใช้รายวันแทน",
     "GPIQ และ IAUI" to "ใช้ความถูกแพงของ QQQ และทองคำ",
@@ -2043,6 +2051,7 @@ private fun FundDetail(r: EtfRow, rank: Int, total: Int, weekly: Boolean, onBack
                         else -> "ต่ำกว่า 1 เท่าถือว่าดี"
                     }, it, Bar.debt(r.debtLabel, r.debt, r.de))
                 }, { Metric("อัตรากำไรสุทธิ", fPlain(r.margin), "ยิ่งสูงและไม่ลดยิ่งดี", it, Bar.margin(r.margin)) })
+                if (r.profits.size >= 2) ProfitChart(r.profits, Modifier.padding(bottom = 10.dp).clip(RoundedCornerShape(14.dp)).background(F_CARD).border(1.dp, F_LINE, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp))
                 if (r.growthMed != null || r.upShare != null) MetricRow(
                     { Metric("กำไรโตต่อปี", fPct(r.growthMed), "ราว 8 ปี ไม่นับปีที่พุ่งผิดปกติ", it, Bar.growth(r.growthMed)) },
                     { Metric("ปีที่กำไรไม่ลด", r.upShare?.let { v -> String.format(Locale.US, "%.0f%%", v * 100) } ?: "–", "ยิ่งใกล้ 100% ยิ่งสม่ำเสมอ", it, Bar.held(r.upShare)) }
