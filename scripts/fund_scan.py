@@ -334,7 +334,7 @@ def fetch_stock(sym):
             "group": SECTOR_FUND.get(i.get("sector")) if i.get("country") == "United States" else None,
             "sym": sym, "name": sym, "weight": 0.0, "price": price, "target": target, "upside": up,
             "emaDist": dist, "pe": pe, "roe": roe, "score": None, "de": de, "margin": margin, "growth": growth, "fund": f, "emaDistW": dist_w,
-            "growthMed": med, "upShare": up_share, "quality": qtext, "debtLabel": dl, "debt": dv, **weekly_marks(sym),
+            "growthMed": med, "upShare": up_share, "quality": qtext, "profits": qa.profit_years(qa.yearly_eps(eps), nets), "debtLabel": dl, "debt": dv, **weekly_marks(sym),
             "yld": paid_yield(_PAID[sym], price, time.time()) if sym in _PAID else None, "yldOnce": one_off(_PAID.get(sym, []), time.time())}
 
 
